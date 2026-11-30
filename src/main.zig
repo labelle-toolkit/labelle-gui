@@ -90,7 +90,7 @@ fn printUsage() void {
 }
 
 pub fn main(proc_init: std.process.Init.Minimal) !void {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
+    var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
@@ -141,7 +141,7 @@ pub fn main(proc_init: std.process.Init.Minimal) !void {
     // stb_image needs a global allocator before any `Image.loadFromFile`.
     // The atlas module decodes PNGs through this, so init it once
     // at startup; the call is idempotent across the gui lifetime.
-    zstbi.init(io_global.io(), allocator);
+    try zstbi.init(allocator);
     defer zstbi.deinit();
 
     const scale_factor = window.getContentScale()[0];

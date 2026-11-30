@@ -1832,7 +1832,7 @@ pub const HierarchyTests = struct {
     test "firstCommentLine caps the returned slice at hint_cap_bytes" {
         // A line `hint_cap_bytes + 10` long should be truncated to
         // exactly the cap.
-        const long = "//" ++ &@as([(hierarchy.hint_cap_bytes + 10)]u8, @splat('a'));
+        const long = "//" ++ &@as([hierarchy.hint_cap_bytes + 10]u8, @splat('a'));
         try expect.equal(hierarchy.firstCommentLine(long).len, hierarchy.hint_cap_bytes);
     }
 
@@ -2310,7 +2310,7 @@ pub const ProjectFileTests = struct {
     fn createTempDir(allocator: std.mem.Allocator) ![]const u8 {
         const tmp_base = "/tmp";
         const ts = timestampSeconds();
-        const dir_name = try std.fmt.allocPrint(allocator, "{s}/labelle_test_{d}", .{ tmp_base, ts });
+        const dir_name = try allocator.print("{s}/labelle_test_{d}", .{ tmp_base, ts });
         try std.Io.Dir.cwd().createDir(io_global.io(), dir_name, .default_dir);
         return dir_name;
     }
@@ -3779,7 +3779,7 @@ pub const ScenesAvailableTests = struct {
             var i: u64 = 0;
         };
         Counter.i += 1;
-        const dir_name = try std.fmt.allocPrint(allocator, "{s}/labelle_scenes_{d}_{d}", .{ tmp_base, ts, Counter.i });
+        const dir_name = try allocator.print("{s}/labelle_scenes_{d}_{d}", .{ tmp_base, ts, Counter.i });
         try std.Io.Dir.cwd().createDir(io_global.io(), dir_name, .default_dir);
         return dir_name;
     }
@@ -5985,7 +5985,7 @@ pub const FlowIoTests = struct {
         // inspector must refuse to edit it; the writer must still emit
         // it unchanged.
         const long_name = &@as([300]u8, @splat('X'));
-        const src = std.fmt.allocPrint(a,
+        const src = a.print(
             \\{{ "event": {{ "type": "OnCreate" }},
             \\  "nodes": [ {{ "id": 1, "type": "GetComponent", "component": "{s}", "pos": [0, 0] }} ],
             \\  "edges": [] }}
@@ -6022,7 +6022,7 @@ pub const FlowIoTests = struct {
         // 256-byte `ValueBuf`. Seeding it would truncate; the inspector
         // must keep the field read-only and leave `extras` untouched.
         const long_lit = "\"" ++ &@as([400]u8, @splat('y')) ++ "\"";
-        const src = std.fmt.allocPrint(a,
+        const src = a.print(
             \\{{ "event": {{ "type": "OnCall" }},
             \\  "nodes": [ {{ "id": 1, "type": "Literal", "value": {s}, "pos": [0, 0] }} ],
             \\  "edges": [] }}
@@ -6041,7 +6041,7 @@ pub const FlowIoTests = struct {
         // The untouched literal round-trips verbatim and deterministically.
         const text = try flow_io.render(a, doc);
         defer a.free(text);
-        try expect.toBeTrue(std.mem.indexOf(u8, text, &@as([400]u8, @splat('y')) != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text, &@as([400]u8, @splat('y'))) != null);
 
         var doc2 = try flow_io.parse(a, text);
         defer doc2.deinit();
@@ -6058,7 +6058,7 @@ pub const FlowIoTests = struct {
         // and refuse to write — picking an operator would otherwise
         // silently clobber the full stored value on save.
         const long_op = &@as([300]u8, @splat('z'));
-        const src = std.fmt.allocPrint(a,
+        const src = a.print(
             \\{{ "event": {{ "type": "OnCreate" }},
             \\  "nodes": [ {{ "id": 1, "type": "BinOp", "op": "{s}", "pos": [0, 0] }} ],
             \\  "edges": [] }}
@@ -6620,8 +6620,7 @@ pub const AtomicWriteTests = struct {
             var i: u64 = 0;
         };
         Counter.i += 1;
-        const dir_name = try std.fmt.allocPrint(
-            allocator,
+        const dir_name = try allocator.print(
             "/tmp/labelle_atomic_{d}_{d}",
             .{ ts, Counter.i },
         );
@@ -7900,8 +7899,7 @@ pub const FlowCycleTests = struct {
 
     fn createTempDir(allocator: std.mem.Allocator) ![]const u8 {
         const ts = timestampSeconds();
-        const dir_name = try std.fmt.allocPrint(
-            allocator,
+        const dir_name = try allocator.print(
             "/tmp/labelle_flowcycle_{d}",
             .{ts},
         );
@@ -7933,8 +7931,7 @@ pub const FlowCycleTests = struct {
         }
         try buf.appendSlice(allocator, " ], \"edges\": [] }\n");
 
-        const path = try std.fmt.allocPrint(
-            allocator,
+        const path = try allocator.print(
             "{s}/{s}{s}",
             .{ flows_dir, name, flow_io.extension },
         );
@@ -8023,8 +8020,7 @@ pub const FlowCycleTests = struct {
         }
         try buf.appendSlice(allocator, " ], \"edges\": [] }\n");
 
-        const path = try std.fmt.allocPrint(
-            allocator,
+        const path = try allocator.print(
             "{s}/{s}{s}",
             .{ flows_dir, file, flow_io.extension },
         );
@@ -8150,8 +8146,7 @@ pub const FlowCycleTests = struct {
         flows_dir: []const u8,
         name: []const u8,
     ) !void {
-        const path = try std.fmt.allocPrint(
-            allocator,
+        const path = try allocator.print(
             "{s}/{s}{s}",
             .{ flows_dir, name, flow_io.extension },
         );
