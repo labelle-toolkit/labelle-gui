@@ -220,7 +220,7 @@ fn composeEditorArgv(
         .vscode_goto => {
             // `code --goto file:line` — one combined `file:line` arg.
             if (n + 2 > argv_buf.len) return null;
-            const goto = std.fmt.bufPrint(scratch, "{s}:{d}", .{ file, line }) catch return null;
+            const goto = std.mem.print(scratch, "{s}:{d}", .{ file, line }) catch return null;
             argv_buf[n] = "--goto";
             argv_buf[n + 1] = goto;
             n += 2;
@@ -228,7 +228,7 @@ fn composeEditorArgv(
         .plus_line => {
             // `vim +line file` — the `+N` token must precede the file.
             if (n + 2 > argv_buf.len) return null;
-            const plus = std.fmt.bufPrint(scratch, "+{d}", .{line}) catch return null;
+            const plus = std.mem.print(scratch, "+{d}", .{line}) catch return null;
             argv_buf[n] = plus;
             argv_buf[n + 1] = file;
             n += 2;
@@ -236,7 +236,7 @@ fn composeEditorArgv(
         .dash_dash_line => {
             // `subl --line N file`.
             if (n + 3 > argv_buf.len) return null;
-            const num = std.fmt.bufPrint(scratch, "{d}", .{line}) catch return null;
+            const num = std.mem.print(scratch, "{d}", .{line}) catch return null;
             argv_buf[n] = "--line";
             argv_buf[n + 1] = num;
             argv_buf[n + 2] = file;
@@ -250,7 +250,7 @@ fn composeEditorArgv(
 /// number — the OS handler routes by extension and most `.zig`
 /// handlers ignore extra args.
 fn osOpenArgv(argv_buf: [][]const u8, file: []const u8) []const []const u8 {
-    return switch (builtin.os.tag) {
+    return switch (builtin.target.os.tag) {
         .macos => blk: {
             argv_buf[0] = "open";
             argv_buf[1] = file;

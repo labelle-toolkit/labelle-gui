@@ -75,16 +75,19 @@ pub fn parseGizmo(allocator: std.mem.Allocator, raw: []const u8) !LoadedGizmo {
     // `std.zon.parse.fromSlice` needs a sentinel-terminated slice for
     // its tokenizer — same as `project.zig`. Copy into the arena so
     // the parsed string slices borrow lifetime from us.
-    const source = try arena_alloc.dupeZ(u8, raw);
+    const source = try arena_alloc.dupeSentinel(u8, raw, 0);
 
     const Intermediate = struct {
         match: [][]const u8 = &.{},
         exclude: [][]const u8 = &.{},
     };
 
-    var diag: std.zon.parse.Diagnostics = .{};
-    defer diag.deinit(arena_alloc);
-    const parsed = try std.zon.parse.fromSliceAlloc(Intermediate, arena_alloc, source, &diag, .{
+    var diag: std.zon.parse.Diagnostics = undefined;
+    const parsed = try std.zon.parse.fromSlice(Intermediate, .{
+        .gpa = allocator,
+        .arena = arena_alloc,
+        .source = source,
+        .diagnostics = &diag,
         .ignore_unknown_fields = true,
     });
 

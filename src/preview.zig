@@ -59,7 +59,7 @@ extern "c" fn waitpid(pid: c_int, status: ?*c_int, options: c_int) c_int;
 const WNOHANG: c_int = 1;
 
 fn libcErrno() c_int {
-    return if (builtin.os.tag == .macos) __error().* else __errno_location().*;
+    return if (builtin.target.os.tag == .macos) __error().* else __errno_location().*;
 }
 
 // `fcntl` is variadic in libc. Declaring it non-variadic with a fixed
@@ -70,8 +70,8 @@ fn libcErrno() c_int {
 const c_fcntl = std.c.fcntl;
 const F_GETFL: c_int = 3;
 const F_SETFL: c_int = 4;
-const O_NONBLOCK: c_int = if (builtin.os.tag == .macos) 4 else 2048;
-const EAGAIN: c_int = if (builtin.os.tag == .macos) 35 else 11;
+const O_NONBLOCK: c_int = if (builtin.target.os.tag == .macos) 4 else 2048;
+const EAGAIN: c_int = if (builtin.target.os.tag == .macos) 35 else 11;
 
 /// Lifecycle of one preview session. Strictly monotonic except for the
 /// terminal `stopped`/`crashed` → `idle` reset that `stop()` does so the
@@ -255,7 +255,7 @@ pub fn buildSpawnArgv(
     argv_buf[2] = dir_path;
     var n: usize = 3;
     if (scene) |s| {
-        const flag = std.fmt.bufPrint(scene_buf, "--scene={s}", .{s}) catch
+        const flag = std.mem.print(scene_buf, "--scene={s}", .{s}) catch
             return error.OutOfMemory;
         argv_buf[n] = flag;
         n += 1;
@@ -297,7 +297,7 @@ pub const PreviewSession = struct {
     conn_fd: c_int = -1,
     /// Newline-framing buffer fed by the per-frame poll. Heap-
     /// allocated so we can grow on a giant message if needed.
-    inbox: std.ArrayListUnmanaged(u8) = .empty,
+    inbox: std.ArrayList(u8) = .empty,
     /// Spawned subprocess. `null` in tests (the loopback fixture
     /// dials the listener directly).
     child: ?std.process.Child = null,
@@ -460,7 +460,7 @@ pub const PreviewSession = struct {
         errdefer self.stop();
 
         var addr_buf: [32]u8 = undefined;
-        const addr_str = std.fmt.bufPrintZ(&addr_buf, "127.0.0.1:{d}", .{self.port.?}) catch
+        const addr_str = std.mem.printSentinel(&addr_buf, "127.0.0.1:{d}", .{self.port.?}, 0) catch
             return error.OutOfMemory;
 
         // Build an env Map by cloning the current process environ
@@ -698,7 +698,7 @@ pub const PreviewSession = struct {
     pub fn sendMousePos(self: *Self, x: f32, y: f32) void {
         if (self.conn_fd < 0) return;
         var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "{{\"kind\":\"mouse_pos\",\"x\":{d:.2},\"y\":{d:.2}}}\n", .{ x, y }) catch return;
+        const msg = std.mem.print(&buf, "{{\"kind\":\"mouse_pos\",\"x\":{d:.2},\"y\":{d:.2}}}\n", .{ x, y }) catch return;
         var off: usize = 0;
         while (off < msg.len) {
             const n = write(self.conn_fd, msg.ptr + off, msg.len - off);
@@ -713,7 +713,7 @@ pub const PreviewSession = struct {
     pub fn sendMouseButton(self: *Self, button: i32, down: bool) void {
         if (self.conn_fd < 0) return;
         var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "{{\"kind\":\"mouse_button\",\"button\":{d},\"down\":{s}}}\n", .{ button, if (down) "true" else "false" }) catch return;
+        const msg = std.mem.print(&buf, "{{\"kind\":\"mouse_button\",\"button\":{d},\"down\":{s}}}\n", .{ button, if (down) "true" else "false" }) catch return;
         var off: usize = 0;
         while (off < msg.len) {
             const n = write(self.conn_fd, msg.ptr + off, msg.len - off);
@@ -1201,10 +1201,10 @@ pub const PreviewSession = struct {
         const exit_code: u8 = std.posix.W.EXITSTATUS(status_u32);
         const reason: []const u8 = blk: {
             if (exited_normally) {
-                break :blk std.fmt.bufPrint(&reason_buf, "labelle exited (code {d})", .{exit_code}) catch "labelle exited";
+                break :blk std.mem.print(&reason_buf, "labelle exited (code {d})", .{exit_code}) catch "labelle exited";
             } else if (std.posix.W.IFSIGNALED(status_u32)) {
                 const sig = std.posix.W.TERMSIG(status_u32);
-                break :blk std.fmt.bufPrint(&reason_buf, "labelle killed by signal {d}", .{@intFromEnum(sig)}) catch "labelle killed";
+                break :blk std.mem.print(&reason_buf, "labelle killed by signal {d}", .{@intFromEnum(sig)}) catch "labelle killed";
             } else {
                 // Stopped/continued statuses don't fit the "child
                 // exited" exit-decoding contract. The kernel

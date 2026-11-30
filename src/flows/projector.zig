@@ -161,7 +161,7 @@ pub fn project(allocator: std.mem.Allocator, source: [:0]const u8) !Graph {
     errdefer arena_obj.deinit();
     const arena = arena_obj.allocator();
 
-    var ast = try Ast.parse(allocator, source, .zig);
+    var ast = try Ast.parse(allocator, source, .{ .mode = .zig });
     defer ast.deinit(allocator);
 
     var p = Projector.init(arena, &ast);

@@ -363,7 +363,7 @@ const ProjectResolver = struct {
     /// Every `.flow.jsonc` file seen during the directory scan, with
     /// the `mtime`/`size` observed then. Surfaced on the `Report` so a
     /// later check can tell whether any referenced file changed.
-    seen_files: std.ArrayListUnmanaged(FileStamp) = .empty,
+    seen_files: std.ArrayList(FileStamp) = .empty,
     /// Every reference target that did *not* resolve to a readable flow
     /// — keyed by the `.flow.jsonc` path the resolver expected — with a
     /// `MissingStamp` recording whether a (broken) file exists there.
@@ -410,8 +410,7 @@ const ProjectResolver = struct {
     /// This is the path a *missing* reference expected, so a check can
     /// stat it later to notice the target appearing.
     fn expectedPath(self: *ProjectResolver, name: []const u8) ![]const u8 {
-        return std.fmt.allocPrint(
-            self.arena,
+        return self.arena.print(
             "{s}{c}{s}{s}",
             .{ self.flows_dir, std.fs.path.sep, name, flow_io.extension },
         );

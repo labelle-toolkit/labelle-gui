@@ -108,7 +108,7 @@ pub fn renderFunctionEntry(p: *Projector, decl: Ast.Node.Index) !u32 {
     const proto = ast.fullFnProto(&buf, decl) orelse return error.NotAFunction;
 
     const name = if (proto.name_token) |tok| ast.tokenSlice(tok) else "<anon>";
-    const label = try std.fmt.allocPrint(p.arena, "fn {s}", .{name});
+    const label = try p.arena.print("fn {s}", .{name});
 
     // One output exec pin so the body's first statement can hang off
     // it. Params land as input pins so the user sees the function's
@@ -178,7 +178,7 @@ fn renderCall(p: *Projector, node: Ast.Node.Index, parent_id: u32) !?u32 {
     var input_pins: std.ArrayList(PinSpec) = .empty;
     defer input_pins.deinit(p.arena);
     for (call.ast.params, 0..) |_, i| {
-        const name = try std.fmt.allocPrint(p.arena, "arg{d}", .{i});
+        const name = try p.arena.print("arg{d}", .{i});
         try input_pins.append(p.arena, .{
             .id = p.newPinId(),
             .name = name,
@@ -445,7 +445,7 @@ fn renderVarDecl(p: *Projector, node: Ast.Node.Index, parent_id: u32) !?u32 {
 
     try p.emitNode(.{
         .id = id,
-        .label = try std.fmt.allocPrint(p.arena, "var {s}", .{name}),
+        .label = try p.arena.print("var {s}", .{name}),
         .source_line = p.sourceLineOf(node),
         .category = .var_decl,
         .input_pins = try p.arena.dupe(PinSpec, &[_]PinSpec{init_in}),
@@ -527,7 +527,7 @@ fn renderFieldAccess(p: *Projector, node: Ast.Node.Index, parent_id: u32) !?u32 
 
     try p.emitNode(.{
         .id = id,
-        .label = try std.fmt.allocPrint(p.arena, ".{s}", .{field_name}),
+        .label = try p.arena.print(".{s}", .{field_name}),
         .source_line = p.sourceLineOf(node),
         .category = .field_access,
         .input_pins = try p.arena.dupe(PinSpec, &[_]PinSpec{struct_in}),
@@ -557,7 +557,7 @@ fn renderStructInit(p: *Projector, node: Ast.Node.Index, parent_id: u32) !?u32 {
     var input_pins: std.ArrayList(PinSpec) = .empty;
     defer input_pins.deinit(p.arena);
     for (init_full.ast.fields, 0..) |_, i| {
-        const name = try std.fmt.allocPrint(p.arena, "f{d}", .{i});
+        const name = try p.arena.print("f{d}", .{i});
         try input_pins.append(p.arena, .{
             .id = p.newPinId(),
             .name = name,

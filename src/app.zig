@@ -1175,7 +1175,7 @@ pub const App = struct {
             // the label prefix; smaller buffers silently dropped the
             // tab when pointed at deeply-nested project paths.
             var label_buf: [std.fs.max_path_bytes + 256]u8 = undefined;
-            const label = std.fmt.bufPrintZ(&label_buf, "{s}##{s}", .{ tab.displayName(), tab.path() }) catch continue;
+            const label = std.mem.printSentinel(&label_buf, "{s}##{s}", .{ tab.displayName(), tab.path() }, 0) catch continue;
 
             var open: bool = true;
             // `set_selected` is one-shot in ImGui — fire it only when

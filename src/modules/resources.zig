@@ -83,7 +83,7 @@ fn render(app: *App) void {
         // String IDs (rather than pushIntId) so ImGui Test Engine refs
         // like "Resources/row0/name" resolve cleanly to a row's inputs.
         var id_buf: [16:0]u8 = undefined;
-        const row_id = std.fmt.bufPrintZ(&id_buf, "row{d}", .{i}) catch "row?";
+        const row_id = std.mem.printSentinel(&id_buf, "row{d}", .{i}, 0) catch "row?";
         zgui.pushStrIdZ(row_id);
         defer zgui.popId();
 
@@ -164,7 +164,7 @@ fn renderThumbnails(app: *App, res_name: []const u8) void {
         // shared with another atlas must draw *this* atlas's frame.
         if (atlas_ui.spriteButtonFrame("##thumb", a, sprite_name, frame, thumb_size, thumb_size)) {
             var status_buf: [128]u8 = undefined;
-            const msg = std.fmt.bufPrint(
+            const msg = std.mem.print(
                 &status_buf,
                 "Sprite: {s}",
                 .{sprite_name},

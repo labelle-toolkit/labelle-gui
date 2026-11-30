@@ -51,7 +51,7 @@ pub fn isFlowPath(proj_dir: ?[]const u8, path: []const u8) bool {
     const dir = proj_dir orelse return false;
     if (!std.mem.endsWith(u8, path, ".zig")) return false;
     var prefix_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const prefix = std.fmt.bufPrint(
+    const prefix = std.mem.print(
         &prefix_buf,
         "{s}/{s}/{s}/",
         .{ dir, project.ProjectFolders.scripts, "flows" },
@@ -68,7 +68,7 @@ pub fn isFlowDocPath(proj_dir: ?[]const u8, path: []const u8) bool {
     const dir = proj_dir orelse return false;
     if (!std.mem.endsWith(u8, path, flow_io.extension)) return false;
     var prefix_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const prefix = std.fmt.bufPrint(
+    const prefix = std.mem.print(
         &prefix_buf,
         "{s}/{s}/{s}/",
         .{ dir, project.ProjectFolders.scripts, "flows" },
@@ -90,7 +90,7 @@ fn isUnderFolder(proj_dir: ?[]const u8, path: []const u8, folder: []const u8, ex
     const dir = proj_dir orelse return false;
     if (!std.mem.endsWith(u8, path, ext)) return false;
     var prefix_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const prefix = std.fmt.bufPrint(&prefix_buf, "{s}/{s}/", .{ dir, folder }) catch return false;
+    const prefix = std.mem.print(&prefix_buf, "{s}/{s}/", .{ dir, folder }) catch return false;
     return std.mem.startsWith(u8, path, prefix);
 }
 

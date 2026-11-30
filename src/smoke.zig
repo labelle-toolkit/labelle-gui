@@ -8,7 +8,7 @@ const compiler = @import("compiler.zig");
 const io_global = @import("io_global.zig");
 
 pub fn main(proc_init: std.process.Init.Minimal) !void {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
+    var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
@@ -23,7 +23,7 @@ pub fn main(proc_init: std.process.Init.Minimal) !void {
     var ts: std.posix.timespec = undefined;
     _ = std.posix.system.clock_gettime(.REALTIME, &ts);
     var prng = std.Random.DefaultPrng.init(@intCast(ts.nsec));
-    const dir_name = try std.fmt.allocPrint(allocator, "labelle_gui_smoke_{x}", .{prng.random().int(u64)});
+    const dir_name = try allocator.print("labelle_gui_smoke_{x}", .{prng.random().int(u64)});
     defer allocator.free(dir_name);
     const tmp = try std.fs.path.join(allocator, &.{
         std.mem.trimEnd(u8, tmp_base, "/\\"),

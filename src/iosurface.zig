@@ -161,7 +161,7 @@ pub const Consumer = struct {
     /// GameView module) creates `ring_size` `GL_TEXTURE_RECTANGLE`s
     /// and calls `bindSurface` for each.
     pub fn init(shm_name: [:0]const u8) Error!Consumer {
-        if (builtin.os.tag != .macos) return error.PlatformUnsupported;
+        if (builtin.target.os.tag != .macos) return error.PlatformUnsupported;
 
         var sc = try shm.Consumer.init(shm_name);
         errdefer sc.deinit();
@@ -230,7 +230,7 @@ pub const Consumer = struct {
         // symbol once any caller exists (PR #124's `GameView.detach`
         // switch arm). The body only ever runs on macOS where
         // `init` would succeed.
-        if (builtin.os.tag != .macos) return;
+        if (builtin.target.os.tag != .macos) return;
         var i: u32 = 0;
         while (i < self.ring_size) : (i += 1) {
             if (self.surfaces[i]) |s| CFRelease(@ptrCast(s));
@@ -292,7 +292,7 @@ pub const Consumer = struct {
 /// on success, non-zero CGL error code on failure (including the
 /// "no GL context current" case — `kCGLBadContext == 10001`).
 pub fn bindSurface(surface: IOSurfaceRef, width: u32, height: u32) c_int {
-    if (builtin.os.tag != .macos) return 1;
+    if (builtin.target.os.tag != .macos) return 1;
     // `CGLGetCurrentContext` returns null when no GL context is
     // current on the calling thread. Passing null into
     // `CGLTexImageIOSurface2D` is undefined behavior; surface the

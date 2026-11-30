@@ -23,7 +23,7 @@ const io_global = @import("../io_global.zig");
 pub const AtlasViewer = struct {
     /// Atlases opened outside the project (packed-and-viewed sheets).
     /// Project atlases are read live from `App.atlas_index`.
-    loaded: std.ArrayListUnmanaged(atlas.Atlas) = .empty,
+    loaded: std.ArrayList(atlas.Atlas) = .empty,
     /// Index into the combined list: project atlases, then `loaded`.
     selected: usize = 0,
     /// `ProjectManager.generation` the `selected` index was last valid
@@ -54,7 +54,7 @@ pub const AtlasViewer = struct {
         self.sprite_len = n;
     }
     fn setStatus(self: *AtlasViewer, ok: bool, comptime fmt: []const u8, args: anytype) void {
-        const s = std.fmt.bufPrint(&self.status_buf, fmt, args) catch self.status_buf[0..0];
+        const s = std.mem.print(&self.status_buf, fmt, args) catch self.status_buf[0..0];
         self.status_len = s.len;
         self.status_ok = ok;
     }
@@ -166,7 +166,7 @@ fn render(app: *App) void {
 /// detail (lower).
 fn renderSpriteList(app: *App, v: *AtlasViewer, cur: *const atlas.Atlas) void {
     // Sorted frame names — hash-map order is otherwise arbitrary.
-    var names: std.ArrayListUnmanaged([]const u8) = .empty;
+    var names: std.ArrayList([]const u8) = .empty;
     defer names.deinit(app.allocator);
     {
         var it = cur.frames.iterator();
@@ -179,7 +179,7 @@ fn renderSpriteList(app: *App, v: *AtlasViewer, cur: *const atlas.Atlas) void {
     var lbl: [544]u8 = undefined;
     for (names.items) |name| {
         const selected = std.mem.eql(u8, name, v.selectedSprite());
-        const z = std.fmt.bufPrintZ(&lbl, "{s}", .{name}) catch continue;
+        const z = std.mem.printSentinel(&lbl, "{s}", .{name}, 0) catch continue;
         if (zgui.selectable(z, .{ .selected = selected })) v.setSprite(name);
     }
     zgui.endChild();
@@ -304,7 +304,7 @@ fn packFolder(app: *App) void {
         return;
     }
 
-    const json_name = std.fmt.allocPrint(app.allocator, "{s}.atlas.json", .{name}) catch {
+    const json_name = app.allocator.print("{s}.atlas.json", .{name}) catch {
         v.setStatus(false, "packed ok, but out of memory building the atlas path", .{});
         return;
     };
@@ -315,7 +315,7 @@ fn packFolder(app: *App) void {
     };
     defer app.allocator.free(json_path);
 
-    const png_name = std.fmt.allocPrint(app.allocator, "{s}.atlas.png", .{name}) catch {
+    const png_name = app.allocator.print("{s}.atlas.png", .{name}) catch {
         v.setStatus(false, "packed ok, but out of memory building the atlas path", .{});
         return;
     };

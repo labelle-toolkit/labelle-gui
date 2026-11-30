@@ -57,7 +57,7 @@ fn createScene(app: *App, scene_name: []const u8) void {
     // dirs and uses the platform's native separator.
     // App.new_scene_name is 128 bytes; ".jsonc" + slack lands inside 160.
     var file_name_buf: [160]u8 = undefined;
-    const file_name = std.fmt.bufPrint(&file_name_buf, "{s}.jsonc", .{scene_name}) catch {
+    const file_name = std.mem.print(&file_name_buf, "{s}.jsonc", .{scene_name}) catch {
         app.setStatus("Scene name too long!");
         return;
     };

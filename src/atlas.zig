@@ -84,7 +84,7 @@ pub const Atlas = struct {
 /// for the names.
 pub const Index = struct {
     allocator: std.mem.Allocator,
-    atlases: std.ArrayListUnmanaged(Atlas) = .empty,
+    atlases: std.ArrayList(Atlas) = .empty,
     by_name: std.StringHashMapUnmanaged(SpriteRef) = .empty,
     /// `ProjectManager.generation` this index was built against;
     /// non-zero. App invalidates when the live generation changes.
@@ -203,7 +203,7 @@ pub fn loadFromPaths(
 ) !Atlas {
     // Decode PNG. zstbi-backed; runs on the main thread for now —
     // editor atlases are small enough that synchronous load is fine.
-    const tex_path_z = try allocator.dupeZ(u8, tex_path);
+    const tex_path_z = try allocator.dupeSentinel(u8, tex_path, 0);
     defer allocator.free(tex_path_z);
     var img = try zstbi.Image.loadFromFile(tex_path_z, 4); // force RGBA
     defer img.deinit();

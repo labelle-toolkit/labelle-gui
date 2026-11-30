@@ -150,7 +150,7 @@ pub const GameView = struct {
         // changes (#111 review).
         if (self.consumer != null) self.detach();
 
-        const owned = self.allocator.dupeZ(u8, shm_name) catch return error.OutOfMemory;
+        const owned = self.allocator.dupeSentinel(u8, shm_name, 0) catch return error.OutOfMemory;
         errdefer self.allocator.free(owned);
 
         // Dispatch on the engine-advertised format. Non-macOS hosts
@@ -159,7 +159,7 @@ pub const GameView = struct {
         // returns `error.PlatformUnsupported` if it can't build the
         // surface ring, so an iosurface-mode offer should only arrive
         // on macOS in practice. The fallback is belt-and-braces.
-        const want_iosurface = std.mem.eql(u8, format, "iosurface_bgra8") and builtin.os.tag == .macos;
+        const want_iosurface = std.mem.eql(u8, format, "iosurface_bgra8") and builtin.target.os.tag == .macos;
 
         if (want_iosurface) {
             try self.attachIosurface(owned);
@@ -213,7 +213,7 @@ pub const GameView = struct {
 
     fn attachIosurface(self: *Self, owned: [:0]u8) AttachError!void {
         // Non-macOS shouldn't reach here (`attach` gates on
-        // `builtin.os.tag == .macos`), but the consumer init itself
+        // `builtin.target.os.tag == .macos`), but the consumer init itself
         // guards too — returns `error.PlatformUnsupported` which
         // bubbles up through `AttachError`.
         var consumer = try iosurface.Consumer.init(owned);

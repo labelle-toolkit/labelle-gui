@@ -82,8 +82,7 @@ pub fn writeFileAtomic(
     // `.<basename>.tmp.<pid>.<counter>` — dot-prefixed so it reads as a
     // hidden sibling, and disambiguated by pid + an in-process counter.
     const seq = _atomic_counter.fetchAdd(1, .monotonic);
-    const tmp_name = try std.fmt.allocPrint(
-        allocator,
+    const tmp_name = try allocator.print(
         ".{s}.tmp.{d}.{d}",
         .{ base_part, std.Thread.getCurrentId(), seq },
     );

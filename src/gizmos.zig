@@ -102,13 +102,13 @@ pub const Entry = struct {
 
 pub const Index = struct {
     allocator: std.mem.Allocator,
-    entries: std.ArrayListUnmanaged(Entry) = .empty,
+    entries: std.ArrayList(Entry) = .empty,
     /// `ProjectManager.generation` this index was built against. App
     /// invalidates when the live generation changes.
     generation: u64,
     /// Per-entry arenas so each gizmo's string lifetimes are bounded
     /// to its own slot — same shape `atlas.Index` uses.
-    arenas: std.ArrayListUnmanaged(*std.heap.ArenaAllocator) = .empty,
+    arenas: std.ArrayList(*std.heap.ArenaAllocator) = .empty,
 
     pub fn deinit(self: *Index) void {
         for (self.arenas.items) |a| {
@@ -227,10 +227,13 @@ fn parseEntityBlock(arena: std.mem.Allocator, verbatim: []const u8) !ParsedEntit
         Shape: ShapeBlock,
     };
 
-    const source = try arena.dupeZ(u8, verbatim);
-    var diag: std.zon.parse.Diagnostics = .{};
-    defer diag.deinit(arena);
-    const parsed = std.zon.parse.fromSlice(Entity, arena, source, &diag, .{
+    const source = try arena.dupeSentinel(u8, verbatim, 0);
+    var diag: std.zon.parse.Diagnostics = undefined;
+    const parsed = std.zon.parse.fromSlice(Entity, .{
+        .gpa = arena,
+        .arena = arena,
+        .source = source,
+        .diagnostics = &diag,
         .ignore_unknown_fields = true,
     }) catch return error.UnsupportedEntityShape;
 

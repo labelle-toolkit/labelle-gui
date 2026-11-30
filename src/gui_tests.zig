@@ -144,7 +144,7 @@ var g_pie_ios_producer: ?iosurface_producer_mod.Producer = null;
 const pie_ios_shm_name: [:0]const u8 = "/lbl-gui-te-ios";
 
 fn pieIosStart(width: u32, height: u32) !void {
-    if (builtin.os.tag != .macos) return;
+    if (builtin.target.os.tag != .macos) return;
     if (g_pie_ios_producer != null) {
         g_pie_pending_detach = true;
         if (g_pie_ios_producer) |*p| {
@@ -162,7 +162,7 @@ fn pieIosStart(width: u32, height: u32) !void {
 }
 
 fn pieIosStop() void {
-    if (builtin.os.tag != .macos) return;
+    if (builtin.target.os.tag != .macos) return;
     g_pie_pending_detach = true;
     if (g_pie_ios_producer) |*p| {
         shm_mod.signalShutdown(p.shm_producer.header);
@@ -175,7 +175,7 @@ fn pieIosStop() void {
 /// byte → easy to recognise in a pixel inspector if a later test
 /// adds capture), publish. Returns the producer's frame_count.
 fn pieIosPublish(byte: u8) u64 {
-    if (builtin.os.tag != .macos) return 0;
+    if (builtin.target.os.tag != .macos) return 0;
     const p = &(g_pie_ios_producer.?);
     const locked = p.pixelsPtr() catch return p.shm_producer.header.frame_count;
     // BGRA8 — bytes_per_row may pad past width*4.
@@ -241,7 +241,7 @@ pub fn main() !void {
     try zopengl.loadCoreProfile(zglfw.getProcAddress, gl_major, gl_minor);
     const gl = zopengl.bindings;
 
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
+    var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
@@ -278,7 +278,7 @@ pub fn main() !void {
     var ts: std.posix.timespec = undefined;
     _ = std.posix.system.clock_gettime(.REALTIME, &ts);
     var prng = std.Random.DefaultPrng.init(@intCast(ts.nsec));
-    const dir_name = try std.fmt.allocPrint(allocator, "labelle_gui_te_{x}", .{prng.random().int(u64)});
+    const dir_name = try allocator.print("labelle_gui_te_{x}", .{prng.random().int(u64)});
     defer allocator.free(dir_name);
     const tmp = try std.fs.path.join(allocator, &.{
         std.mem.trimEnd(u8, tmp_base, "/\\"),
@@ -426,7 +426,7 @@ pub fn main() !void {
     // preservation through the Save button.
     {
         var scene_path_buf: [512]u8 = undefined;
-        const scene_path = try std.fmt.bufPrint(&scene_path_buf, "{s}/scenes/scene_with_sprite.jsonc", .{tmp});
+        const scene_path = try std.mem.print(&scene_path_buf, "{s}/scenes/scene_with_sprite.jsonc", .{tmp});
         try std.Io.Dir.cwd().writeFile(io_global.io(), .{
             .sub_path = scene_path,
             .data = 
@@ -444,7 +444,7 @@ pub fn main() !void {
     // not its exact topology.
     {
         var flow_path_buf: [512]u8 = undefined;
-        const flow_path = try std.fmt.bufPrint(&flow_path_buf, "{s}/scripts/flows/sample.zig", .{tmp});
+        const flow_path = try std.mem.print(&flow_path_buf, "{s}/scripts/flows/sample.zig", .{tmp});
         try std.Io.Dir.cwd().writeFile(io_global.io(), .{
             .sub_path = flow_path,
             .data =
@@ -474,7 +474,7 @@ pub fn main() !void {
     //     should refuse it. Drives the "incompatible drop" test.
     {
         var fp_buf: [512]u8 = undefined;
-        const hit_counter_path = try std.fmt.bufPrint(&fp_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{tmp});
+        const hit_counter_path = try std.mem.print(&fp_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{tmp});
         try std.Io.Dir.cwd().writeFile(io_global.io(), .{
             .sub_path = hit_counter_path,
             .data =
@@ -494,7 +494,7 @@ pub fn main() !void {
     }
     {
         var fp_buf: [512]u8 = undefined;
-        const ok_path = try std.fmt.bufPrint(&fp_buf, "{s}/scripts/flows/wire_fit_ok.flow.jsonc", .{tmp});
+        const ok_path = try std.mem.print(&fp_buf, "{s}/scripts/flows/wire_fit_ok.flow.jsonc", .{tmp});
         // Two `ChangeVariable` nodes on an `i32` var — `by` is an i32
         // input pin on both. (The editor surfaces variable-op pin types
         // from the declared variable.) Edge wires node 2's reporter
@@ -519,7 +519,7 @@ pub fn main() !void {
     }
     {
         var fp_buf: [512]u8 = undefined;
-        const bad_path = try std.fmt.bufPrint(&fp_buf, "{s}/scripts/flows/wire_fit_bad.flow.jsonc", .{tmp});
+        const bad_path = try std.mem.print(&fp_buf, "{s}/scripts/flows/wire_fit_bad.flow.jsonc", .{tmp});
         // A `Literal` carrying a string value next to a `ChangeVariable`
         // on an `i32`. The string→i32 wire is the canonical "refuse"
         // case the editor's wire-fit logic must catch. No edges in the
@@ -548,7 +548,7 @@ pub fn main() !void {
     // in real projects).
     {
         var prefab_path_buf: [512]u8 = undefined;
-        const prefab_path = try std.fmt.bufPrint(&prefab_path_buf, "{s}/prefabs/coin.jsonc", .{tmp});
+        const prefab_path = try std.mem.print(&prefab_path_buf, "{s}/prefabs/coin.jsonc", .{tmp});
         try std.Io.Dir.cwd().writeFile(io_global.io(), .{
             .sub_path = prefab_path,
             .data = 
@@ -575,7 +575,7 @@ pub fn main() !void {
 
             const dir = g_settings_project_dir.?;
             var path_buf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&path_buf, "{s}/prefabs/coin.jsonc", .{dir}) catch return;
+            const path = std.mem.print(&path_buf, "{s}/prefabs/coin.jsonc", .{dir}) catch return;
 
             a.openPrefab(path) catch {
                 _ = zgui.te.check(@src(), .{}, false, "openPrefab must succeed");
@@ -626,7 +626,7 @@ pub fn main() !void {
 
             const dir = g_settings_project_dir.?;
             var path_buf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&path_buf, "{s}/scenes/scene_with_sprite.jsonc", .{dir}) catch return;
+            const path = std.mem.print(&path_buf, "{s}/scenes/scene_with_sprite.jsonc", .{dir}) catch return;
 
             // Drive the public openScene API — same path the tree-click
             // handler uses, just bypassed for test setup.
@@ -707,7 +707,7 @@ pub fn main() !void {
             // Read project.labelle off disk and confirm the resource line is there.
             const dir = g_settings_project_dir.?;
             var path_buf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&path_buf, "{s}/project.labelle", .{dir}) catch return;
+            const path = std.mem.print(&path_buf, "{s}/project.labelle", .{dir}) catch return;
             const content = std.Io.Dir.cwd().readFileAlloc(io_global.io(), path, a.allocator, .limited(4096)) catch return;
             defer a.allocator.free(content);
             const on_disk = std.mem.indexOf(u8, content, "\"sprites\"") != null and
@@ -767,7 +767,7 @@ pub fn main() !void {
 
             const dir = g_settings_project_dir.?;
             var path_buf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&path_buf, "{s}/scripts/flows/sample.zig", .{dir}) catch return;
+            const path = std.mem.print(&path_buf, "{s}/scripts/flows/sample.zig", .{dir}) catch return;
 
             a.openFlow(path) catch {
                 _ = zgui.te.check(@src(), .{}, false, "openFlow must succeed");
@@ -824,7 +824,7 @@ pub fn main() !void {
 
             const dir = g_settings_project_dir.?;
             var path_buf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&path_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{dir}) catch return;
+            const path = std.mem.print(&path_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{dir}) catch return;
 
             a.openFlowDoc(path) catch {
                 _ = zgui.te.check(@src(), .{}, false, "openFlowDoc must succeed");
@@ -890,7 +890,7 @@ pub fn main() !void {
 
             const dir = g_settings_project_dir.?;
             var path_buf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&path_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{dir}) catch return;
+            const path = std.mem.print(&path_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{dir}) catch return;
 
             a.openFlowDoc(path) catch {
                 _ = zgui.te.check(@src(), .{}, false, "openFlowDoc must succeed");
@@ -940,7 +940,7 @@ pub fn main() !void {
 
             const dir = g_settings_project_dir.?;
             var path_buf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&path_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{dir}) catch return;
+            const path = std.mem.print(&path_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{dir}) catch return;
 
             a.openFlowDoc(path) catch {
                 _ = zgui.te.check(@src(), .{}, false, "openFlowDoc must succeed");
@@ -1024,7 +1024,7 @@ pub fn main() !void {
             // any assertion on the per-plugin section drawing.
             const dir = g_settings_project_dir.?;
             var path_buf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&path_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{dir}) catch return;
+            const path = std.mem.print(&path_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{dir}) catch return;
             a.openFlowDoc(path) catch {
                 _ = zgui.te.check(@src(), .{}, false, "openFlowDoc must succeed");
                 return;
@@ -1091,7 +1091,7 @@ pub fn main() !void {
 
             const dir = g_settings_project_dir.?;
             var path_buf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&path_buf, "{s}/scripts/flows/wire_fit_bad.flow.jsonc", .{dir}) catch return;
+            const path = std.mem.print(&path_buf, "{s}/scripts/flows/wire_fit_bad.flow.jsonc", .{dir}) catch return;
             a.openFlowDoc(path) catch {
                 _ = zgui.te.check(@src(), .{}, false, "openFlowDoc must succeed");
                 return;
@@ -1187,7 +1187,7 @@ pub fn main() !void {
 
             const dir = g_settings_project_dir.?;
             var path_buf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&path_buf, "{s}/scripts/flows/wire_fit_ok.flow.jsonc", .{dir}) catch return;
+            const path = std.mem.print(&path_buf, "{s}/scripts/flows/wire_fit_ok.flow.jsonc", .{dir}) catch return;
             a.openFlowDoc(path) catch {
                 _ = zgui.te.check(@src(), .{}, false, "openFlowDoc must succeed");
                 return;
@@ -1328,7 +1328,7 @@ pub fn main() !void {
             // file-format tests *don't* catch.
             const dir = g_settings_project_dir.?;
             var path_buf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&path_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{dir}) catch return;
+            const path = std.mem.print(&path_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{dir}) catch return;
             a.openFlowDoc(path) catch {
                 _ = zgui.te.check(@src(), .{}, false, "openFlowDoc must succeed");
                 return;
@@ -1405,7 +1405,7 @@ pub fn main() !void {
 
             const dir = g_settings_project_dir.?;
             var path_buf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&path_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{dir}) catch return;
+            const path = std.mem.print(&path_buf, "{s}/scripts/flows/hit_counter.flow.jsonc", .{dir}) catch return;
 
             a.openFlowDoc(path) catch {
                 _ = zgui.te.check(@src(), .{}, false, "openFlowDoc must succeed");
@@ -1474,7 +1474,7 @@ pub fn main() !void {
             // persist (the integration we actually care about).
             const dir = g_settings_project_dir.?;
             var path_buf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&path_buf, "{s}/project.labelle", .{dir}) catch return;
+            const path = std.mem.print(&path_buf, "{s}/project.labelle", .{dir}) catch return;
             const content = std.Io.Dir.cwd().readFileAlloc(io_global.io(), path, a.allocator, .limited(4096)) catch return;
             defer a.allocator.free(content);
             const on_disk = std.mem.indexOf(u8, content, "Edited By TE") != null;
@@ -1707,7 +1707,7 @@ pub fn main() !void {
             if (g_app) |a| a.renderFrame(1.0 / 60.0);
         }
         pub fn run(ctx: *zgui.te.TestContext) !void {
-            if (builtin.os.tag != .macos) {
+            if (builtin.target.os.tag != .macos) {
                 _ = zgui.te.check(@src(), .{}, true, "iosurface path is macOS-only — skipped");
                 return;
             }

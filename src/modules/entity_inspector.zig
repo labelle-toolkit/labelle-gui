@@ -191,7 +191,7 @@ fn renderComponentRow(name: []const u8, bytes: []const u8) void {
             hex_buf[written] = ' ';
             written += 1;
         }
-        const slice = std.fmt.bufPrint(hex_buf[written..], "{x:0>2}", .{b}) catch break;
+        const slice = std.mem.print(hex_buf[written..], "{x:0>2}", .{b}) catch break;
         written += slice.len;
     }
     if (bytes.len > limit) {

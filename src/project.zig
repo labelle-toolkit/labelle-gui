@@ -185,7 +185,7 @@ pub const Project = struct {
         };
         defer scenes_dir.close(io);
 
-        var names: std.ArrayListUnmanaged([]const u8) = .empty;
+        var names: std.ArrayList([]const u8) = .empty;
         // Names live in the arena, so no separate cleanup needed on the
         // success path — the arena deinit catches everything.
 
@@ -319,7 +319,7 @@ pub const ProjectManager = struct {
         errdefer arena.deinit();
 
         const arena_alloc = arena.allocator();
-        const source = try arena_alloc.dupeZ(u8, raw);
+        const source = try arena_alloc.dupeSentinel(u8, raw, 0);
 
         // Real-world project.labelle files (e.g. ../flying-platform-labelle/)
         // carry fields the assembler models that we don't yet — states,
@@ -330,9 +330,12 @@ pub const ProjectManager = struct {
         // know — at the cost of dropping the unknown ones on Save.
         // Saving an externally-authored project is therefore unsafe;
         // the editor needs full pass-through before we lift that caveat.
-        var diag: std.zon.parse.Diagnostics = .{};
-        defer diag.deinit(arena_alloc);
-        const parsed = std.zon.parse.fromSliceAlloc(ProjectConfig, arena_alloc, source, &diag, .{
+        var diag: std.zon.parse.Diagnostics = undefined;
+        const parsed = std.zon.parse.fromSlice(ProjectConfig, .{
+            .gpa = self.allocator,
+            .arena = arena_alloc,
+            .source = source,
+            .diagnostics = &diag,
             .ignore_unknown_fields = true,
         }) catch |err| {
             std.log.err("project.labelle parse failed at {s}: {s}", .{ file_path, @errorName(err) });

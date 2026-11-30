@@ -1840,7 +1840,7 @@ pub fn legacy_onevent_to_name(a: std.mem.Allocator, ev: *Event) ConvertError!voi
         callback;
     if (stem.len == 0) return ConvertError.MalformedCallback;
 
-    const dotted = std.fmt.allocPrint(a, "{s}.{s}", .{ module, stem }) catch
+    const dotted = a.print("{s}.{s}", .{ module, stem }) catch
         return ConvertError.MalformedCallback;
 
     ev.name = dotted;

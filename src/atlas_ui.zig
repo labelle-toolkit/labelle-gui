@@ -135,7 +135,7 @@ fn textFallbackButton(str_id: [:0]const u8, sprite_name: []const u8, w: f32, h: 
     // and would render a button with no visible text.
     var label_buf: [512]u8 = undefined;
     const visible = if (sprite_name.len == 0) "(sprite)" else sprite_name;
-    const label = std.fmt.bufPrintZ(&label_buf, "{s}##{s}", .{ visible, str_id }) catch
-        std.fmt.bufPrintZ(&label_buf, "{s}", .{visible}) catch "(sprite)";
+    const label = std.mem.printSentinel(&label_buf, "{s}##{s}", .{ visible, str_id }, 0) catch
+        std.mem.printSentinel(&label_buf, "{s}", .{visible}, 0) catch "(sprite)";
     return zgui.button(label, .{ .w = w, .h = h });
 }

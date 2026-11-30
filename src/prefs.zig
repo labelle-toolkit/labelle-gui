@@ -65,7 +65,7 @@ pub const Preferences = struct {
 /// an absolute path joined with the application name.
 fn getAppDataDir(allocator: std.mem.Allocator, appname: []const u8) ![]u8 {
     const env = io_global.environ();
-    switch (builtin.os.tag) {
+    switch (builtin.target.os.tag) {
         .windows => {
             const local_app_data = env.getAlloc(allocator, "LOCALAPPDATA") catch return error.AppDataDirUnavailable;
             defer allocator.free(local_app_data);
@@ -134,11 +134,14 @@ pub fn loadFromPath(allocator: std.mem.Allocator, path: []const u8) Preferences 
     defer arena.deinit();
     const a = arena.allocator();
 
-    const src = a.dupeZ(u8, raw) catch return .{};
+    const src = a.dupeSentinel(u8, raw, 0) catch return .{};
 
-    var diag: std.zon.parse.Diagnostics = .{};
-    defer diag.deinit(a);
-    const parsed = std.zon.parse.fromSlice(Preferences, a, src, &diag, .{
+    var diag: std.zon.parse.Diagnostics = undefined;
+    const parsed = std.zon.parse.fromSlice(Preferences, .{
+        .gpa = allocator,
+        .arena = a,
+        .source = src,
+        .diagnostics = &diag,
         .ignore_unknown_fields = true,
     }) catch |err| {
         std.log.warn("prefs: parse {s} failed: {s} — using defaults", .{ path, @errorName(err) });
@@ -186,7 +189,7 @@ pub fn saveToPath(allocator: std.mem.Allocator, path: []const u8, prefs: Prefere
     // `std.zon.stringify`'s broader formatting choices. Tiny fixed
     // schema; grows by hand if a new field lands.
     var buf: [256]u8 = undefined;
-    const body = try std.fmt.bufPrint(&buf,
+    const body = try std.mem.print(&buf,
         \\.{{
         \\    .font_scale = {d},
         \\    .inspector_width = {d},
@@ -194,7 +197,7 @@ pub fn saveToPath(allocator: std.mem.Allocator, path: []const u8, prefs: Prefere
         \\
     , .{ clamped.font_scale, clamped.inspector_width });
 
-    const tmp_path = try std.fmt.allocPrint(allocator, "{s}.tmp", .{path});
+    const tmp_path = try allocator.print("{s}.tmp", .{path});
     defer allocator.free(tmp_path);
 
     const io = io_global.io();
