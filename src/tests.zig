@@ -1832,7 +1832,7 @@ pub const HierarchyTests = struct {
     test "firstCommentLine caps the returned slice at hint_cap_bytes" {
         // A line `hint_cap_bytes + 10` long should be truncated to
         // exactly the cap.
-        const long = "//" ++ ("a" ** (hierarchy.hint_cap_bytes + 10));
+        const long = "//" ++ &@as([(hierarchy.hint_cap_bytes + 10)]u8, @splat('a'));
         try expect.equal(hierarchy.firstCommentLine(long).len, hierarchy.hint_cap_bytes);
     }
 
@@ -1841,7 +1841,7 @@ pub const HierarchyTests = struct {
         // would otherwise leave invalid UTF-8. Layout: 58 'a's + '€'
         // (3 bytes) → 61 bytes total. Byte 60 is the middle continuation
         // byte of `€`, so the walk-back must drop the whole codepoint.
-        const text = "//" ++ ("a" ** 58) ++ "€" ++ "tail";
+        const text = "//" ++ &@as([58]u8, @splat('a')) ++ "€" ++ "tail";
         const got = hierarchy.firstCommentLine(text);
         try expect.equal(got.len, 58);
         // Last byte must not be a UTF-8 continuation byte (top bits 10xx).
@@ -3945,7 +3945,7 @@ pub const PreviewSpawnArgvTests = struct {
         // buffer should reject them cleanly rather than truncating.
         var argv_buf: [16][]const u8 = undefined;
         var scene_buf: [128]u8 = undefined;
-        const oversize = "x" ** 200;
+        const oversize = &@as([200]u8, @splat('x'));
         const got = preview.buildSpawnArgv(
             &argv_buf,
             &scene_buf,
@@ -4042,11 +4042,11 @@ pub const PreviewTransportTests = struct {
 
     test "frame_offer fires on_frame_offer callback with shm_name + dims + format" {
         const Capture = struct {
-            var got_name: [64]u8 = [_]u8{0} ** 64;
+            var got_name: [64]u8 = @splat(0);
             var got_name_len: usize = 0;
             var got_width: u32 = 0;
             var got_height: u32 = 0;
-            var got_format: [64]u8 = [_]u8{0} ** 64;
+            var got_format: [64]u8 = @splat(0);
             var got_format_len: usize = 0;
             var fired: bool = false;
 
@@ -4101,7 +4101,7 @@ pub const PreviewTransportTests = struct {
         // slice through verbatim — App reads it to pick shm vs iosurface
         // transport (`src/game_view.zig`).
         const Capture = struct {
-            var got_format: [64]u8 = [_]u8{0} ** 64;
+            var got_format: [64]u8 = @splat(0);
             var got_format_len: usize = 0;
             var fired: bool = false;
 
@@ -4765,9 +4765,9 @@ pub const PreviewBinaryPlaneTests = struct {
         const Capture = struct {
             var fired: bool = false;
             var got_entity: u64 = 0;
-            var got_name: [64]u8 = [_]u8{0} ** 64;
+            var got_name: [64]u8 = @splat(0);
             var got_name_len: usize = 0;
-            var got_bytes: [128]u8 = [_]u8{0} ** 128;
+            var got_bytes: [128]u8 = @splat(0);
             var got_bytes_len: usize = 0;
 
             fn cb(_: *anyopaque, entity_id: u64, name: []const u8, bytes: []const u8) void {
@@ -4825,7 +4825,7 @@ pub const PreviewBinaryPlaneTests = struct {
     test "node_entered binary frame fires on_node_entered callback" {
         const Capture = struct {
             var fired: bool = false;
-            var got_flow: [64]u8 = [_]u8{0} ** 64;
+            var got_flow: [64]u8 = @splat(0);
             var got_flow_len: usize = 0;
             var got_node: u32 = 0;
 
@@ -5984,7 +5984,7 @@ pub const FlowIoTests = struct {
         // than the inspector's 128-byte identifier edit buffer. The
         // inspector must refuse to edit it; the writer must still emit
         // it unchanged.
-        const long_name = "X" ** 300;
+        const long_name = &@as([300]u8, @splat('X'));
         const src = std.fmt.allocPrint(a,
             \\{{ "event": {{ "type": "OnCreate" }},
             \\  "nodes": [ {{ "id": 1, "type": "GetComponent", "component": "{s}", "pos": [0, 0] }} ],
@@ -6021,7 +6021,7 @@ pub const FlowIoTests = struct {
         // A `Literal.value` JSON string longer than the inspector's
         // 256-byte `ValueBuf`. Seeding it would truncate; the inspector
         // must keep the field read-only and leave `extras` untouched.
-        const long_lit = "\"" ++ ("y" ** 400) ++ "\"";
+        const long_lit = "\"" ++ &@as([400]u8, @splat('y')) ++ "\"";
         const src = std.fmt.allocPrint(a,
             \\{{ "event": {{ "type": "OnCall" }},
             \\  "nodes": [ {{ "id": 1, "type": "Literal", "value": {s}, "pos": [0, 0] }} ],
@@ -6041,7 +6041,7 @@ pub const FlowIoTests = struct {
         // The untouched literal round-trips verbatim and deterministically.
         const text = try flow_io.render(a, doc);
         defer a.free(text);
-        try expect.toBeTrue(std.mem.indexOf(u8, text, "y" ** 400) != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text, &@as([400]u8, @splat('y')) != null);
 
         var doc2 = try flow_io.parse(a, text);
         defer doc2.deinit();
@@ -6057,7 +6057,7 @@ pub const FlowIoTests = struct {
         // path must detect the truncation (via `decodeStringValueBufChecked`)
         // and refuse to write — picking an operator would otherwise
         // silently clobber the full stored value on save.
-        const long_op = "z" ** 300;
+        const long_op = &@as([300]u8, @splat('z'));
         const src = std.fmt.allocPrint(a,
             \\{{ "event": {{ "type": "OnCreate" }},
             \\  "nodes": [ {{ "id": 1, "type": "BinOp", "op": "{s}", "pos": [0, 0] }} ],

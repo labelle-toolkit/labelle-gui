@@ -57,7 +57,7 @@ pub fn main() !void {
     defer zgui.backend.deinit();
 
     // Load plugins from zig-out/lib
-    var plugins: [MAX_PLUGINS]?plugin_api.LoadedPlugin = [_]?plugin_api.LoadedPlugin{null} ** MAX_PLUGINS;
+    var plugins: [MAX_PLUGINS]?plugin_api.LoadedPlugin = @splat(null);
     var plugin_count: usize = 0;
 
     std.debug.print("=== Dynamic Plugin System with ImGui ===\n\n", .{});

@@ -63,9 +63,9 @@ pub const sprite_layer_cap = 32;
 /// blocks use only the four below, so the immediate data loss
 /// risk is small.
 pub const Sprite = struct {
-    sprite_name: [sprite_name_cap:0]u8 = [_:0]u8{0} ** sprite_name_cap,
-    pivot: [sprite_pivot_cap:0]u8 = [_:0]u8{0} ** sprite_pivot_cap,
-    layer: [sprite_layer_cap:0]u8 = [_:0]u8{0} ** sprite_layer_cap,
+    sprite_name: [sprite_name_cap:0]u8 = @splat(0),
+    pivot: [sprite_pivot_cap:0]u8 = @splat(0),
+    layer: [sprite_layer_cap:0]u8 = @splat(0),
     z_index: i32 = 0,
     has_z_index: bool = false,
 };
@@ -122,7 +122,7 @@ pub const polygon_max_points: u32 = 64;
 /// inline char buffers. `points[0..point_count]` is the live slice;
 /// entries beyond `point_count` are undefined and must not be read.
 pub const Polygon = struct {
-    points: [polygon_max_points]Position = [_]Position{.{}} ** polygon_max_points,
+    points: [polygon_max_points]Position = @splat(.{}),
     point_count: u32 = 0,
     r: u8 = 255,
     g: u8 = 255,
@@ -173,7 +173,7 @@ pub const Entity = struct {
     /// project.labelle pass-through. Lines keep their `//` markers and
     /// are joined by `\n`. The buffer is mutable so the inspector can
     /// edit it directly; size-bounded to avoid heap churn.
-    comment: [comment_cap:0]u8 = [_:0]u8{0} ** comment_cap,
+    comment: [comment_cap:0]u8 = @splat(0),
 };
 
 pub const Scene = struct {

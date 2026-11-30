@@ -42,7 +42,7 @@ pub const ComponentPayload = extern struct {
 /// see stems that long in practice (OS path limits), but the clamp
 /// keeps us robust against a malformed tree entry.
 pub fn packComponent(stem: []const u8) ComponentPayload {
-    var p: ComponentPayload = .{ .name_len = 0, .name = [_]u8{0} ** PAYLOAD_NAME_CAP };
+    var p: ComponentPayload = .{ .name_len = 0, .name = @splat(0) };
     const n = @min(stem.len, PAYLOAD_NAME_CAP);
     @memcpy(p.name[0..n], stem[0..n]);
     p.name_len = @intCast(n);
@@ -83,7 +83,7 @@ pub const PrefabPayload = extern struct {
 /// effectively impossible, but the clamp keeps us robust against a
 /// malformed tree entry.
 pub fn packPrefab(stem: []const u8) PrefabPayload {
-    var p: PrefabPayload = .{ .name_len = 0, .name = [_]u8{0} ** PAYLOAD_NAME_CAP };
+    var p: PrefabPayload = .{ .name_len = 0, .name = @splat(0) };
     const n = @min(stem.len, PAYLOAD_NAME_CAP);
     @memcpy(p.name[0..n], stem[0..n]);
     p.name_len = @intCast(n);
@@ -121,7 +121,7 @@ pub const SpritePayload = extern struct {
 /// Truncates if the name exceeds `PAYLOAD_NAME_CAP` (a TexturePacker
 /// manifest key longer than 128 bytes is effectively impossible).
 pub fn packSprite(name: []const u8) SpritePayload {
-    var p: SpritePayload = .{ .name_len = 0, .name = [_]u8{0} ** PAYLOAD_NAME_CAP };
+    var p: SpritePayload = .{ .name_len = 0, .name = @splat(0) };
     const n = @min(name.len, PAYLOAD_NAME_CAP);
     @memcpy(p.name[0..n], name[0..n]);
     p.name_len = @intCast(n);

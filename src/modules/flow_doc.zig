@@ -3314,7 +3314,7 @@ fn renderRawCallDialog(s: *FlowDocState) void {
     // user can type freely and we don't lose state on a missed click.
     // Buffer is `static`-equivalent via a `struct {}` namespace.
     const dlg = struct {
-        var text: [256:0]u8 = .{0} ** 256;
+        var text: [256:0]u8 = @splat(0);
     };
 
     if (zgui.beginPopupModal("##raw_call_dialog", .{ .flags = .{ .always_auto_resize = true } })) {

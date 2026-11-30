@@ -7,7 +7,7 @@ var is_open: bool = true;
 var position: [3]f32 = .{ 0.0, 0.0, 0.0 };
 var rotation: [3]f32 = .{ 0.0, 0.0, 0.0 };
 var scale: [3]f32 = .{ 1.0, 1.0, 1.0 };
-var entity_name: [64:0]u8 = [_:0]u8{0} ** 64;
+var entity_name: [64:0]u8 = @splat(0);
 var is_visible: bool = true;
 var color: [4]f32 = .{ 1.0, 1.0, 1.0, 1.0 };
 

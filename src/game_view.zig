@@ -93,7 +93,7 @@ pub const GameView = struct {
     /// "live" — producer writes become visible automatically; we
     /// rebind the source FBO each frame to pick up the new pixels.
     /// All slots are 0 in shm mode.
-    rect_tex_ids: [iosurface.MAX_RING]gl.Uint = [_]gl.Uint{0} ** iosurface.MAX_RING,
+    rect_tex_ids: [iosurface.MAX_RING]gl.Uint = @splat(0),
     /// iosurface mode: ring size captured at attach. 0 in shm mode.
     /// Bounded by `iosurface.MAX_RING` upstream of here.
     rect_count: u32 = 0,
@@ -122,7 +122,7 @@ pub const GameView = struct {
     /// Circular buffer of recent end-to-end latency samples in ns.
     /// Sized to 120 — at 60 Hz that's a 2-second window which is
     /// sticky enough to read on screen without averaging away spikes.
-    latency_ring: [latency_ring_capacity]u64 = [_]u64{0} ** latency_ring_capacity,
+    latency_ring: [latency_ring_capacity]u64 = @splat(0),
     latency_head: usize = 0,
     latency_count: usize = 0,
 
@@ -254,7 +254,7 @@ pub const GameView = struct {
         // `CGLTexImageIOSurface2D` keeps the surface ↔ texture link
         // live. Caller's per-frame `poll` only rebinds the FBO's
         // source attachment to pick the current slot.
-        var rect_tex_ids: [iosurface.MAX_RING]gl.Uint = [_]gl.Uint{0} ** iosurface.MAX_RING;
+        var rect_tex_ids: [iosurface.MAX_RING]gl.Uint = @splat(0);
         var created: u32 = 0;
         errdefer {
             var i: u32 = 0;

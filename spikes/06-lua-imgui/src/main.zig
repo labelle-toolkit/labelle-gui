@@ -20,7 +20,7 @@ const LuaScript = struct {
     counter_value: i32 = 0,
     color: [4]f32 = .{ 1.0, 0.5, 0.2, 1.0 },
     brightness: f32 = 1.0,
-    notepad_text: [4096:0]u8 = [_:0]u8{0} ** 4096,
+    notepad_text: [4096:0]u8 = @splat(0),
     word_wrap: bool = true,
 
     const PluginType = enum {
@@ -160,7 +160,7 @@ pub fn main() !void {
     defer zgui.backend.deinit();
 
     // Load Lua scripts
-    var scripts: [MAX_SCRIPTS]?LuaScript = [_]?LuaScript{null} ** MAX_SCRIPTS;
+    var scripts: [MAX_SCRIPTS]?LuaScript = @splat(null);
     var script_count: usize = 0;
 
     std.debug.print("=== Lua Scripting with ImGui (Mock) ===\n\n", .{});

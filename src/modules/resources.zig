@@ -31,13 +31,13 @@ const name_cap = 64;
 const path_cap = 256;
 
 const Slot = struct {
-    name: [name_cap:0]u8 = [_:0]u8{0} ** name_cap,
-    json: [path_cap:0]u8 = [_:0]u8{0} ** path_cap,
-    texture: [path_cap:0]u8 = [_:0]u8{0} ** path_cap,
+    name: [name_cap:0]u8 = @splat(0),
+    json: [path_cap:0]u8 = @splat(0),
+    texture: [path_cap:0]u8 = @splat(0),
 };
 
 pub const ResourcesEditor = struct {
-    slots: [max_slots]Slot = [_]Slot{.{}} ** max_slots,
+    slots: [max_slots]Slot = @splat(.{}),
     count: usize = 0,
     /// `ProjectManager.generation` at the time the slots were filled.
     /// Compared to detect project transitions — using a counter rather

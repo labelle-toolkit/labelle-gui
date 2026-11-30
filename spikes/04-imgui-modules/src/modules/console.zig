@@ -5,7 +5,7 @@ const module = @import("../module.zig");
 var is_open: bool = true;
 var log_buffer: [4096]u8 = undefined;
 var log_len: usize = 0;
-var input_buffer: [256:0]u8 = [_:0]u8{0} ** 256;
+var input_buffer: [256:0]u8 = @splat(0);
 
 pub fn init() void {
     appendLog("Console initialized\n");
