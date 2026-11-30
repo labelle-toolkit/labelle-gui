@@ -65,7 +65,7 @@ pub fn resolveFrame(a: *const atlas.Atlas, frame: atlas.Frame) ?Resolved {
     // backend to read the raw handle in `tex_id` directly — exactly
     // what we want for atlas textures we manage ourselves.
     return .{
-        .tex_ref = .{ .tex_data = null, .tex_id = @enumFromInt(@as(u64, a.texture_id)) },
+        .tex_ref = .{ .tex_data = null, .tex_id = @fromBackingInt(@as(u64, a.texture_id)) },
         .uv0 = uv0,
         .uv1 = uv1,
         .frame_w = frame.w,

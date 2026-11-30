@@ -6,7 +6,7 @@ Edits `project.labelle`, scaffolds the project tree, and drives the `labelle` CL
 
 ## Requirements
 
-- Zig 0.15.2
+- Zig 0.17.1
 - The [`labelle` CLI](https://labelle.games) on PATH (install via `curl -fsSL https://labelle.games/install.sh | bash`)
 
 ## Build

@@ -223,7 +223,7 @@ fn renderSheet(v: *AtlasViewer, cur: *const atlas.Atlas) void {
 
     const tex_ref: zgui.TextureRef = .{
         .tex_data = null,
-        .tex_id = @enumFromInt(@as(u64, cur.texture_id)),
+        .tex_id = @fromBackingInt(@as(u64, cur.texture_id)),
     };
     zgui.image(tex_ref, .{ .w = sheet_w, .h = sheet_h });
 

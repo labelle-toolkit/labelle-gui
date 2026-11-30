@@ -952,7 +952,7 @@ pub const PreviewSession = struct {
         if (self.inbox.items.len < total) return false; // Wait for more.
 
         const payload = self.inbox.items[binary_header_bytes..total];
-        const kind: BinaryFrameKind = @enumFromInt(kind_byte);
+        const kind: BinaryFrameKind = @fromBackingInt(kind_byte);
         self.handleBinaryFrame(kind, payload);
 
         // Consume the frame.
@@ -1204,7 +1204,7 @@ pub const PreviewSession = struct {
                 break :blk std.mem.print(&reason_buf, "labelle exited (code {d})", .{exit_code}) catch "labelle exited";
             } else if (std.posix.W.IFSIGNALED(status_u32)) {
                 const sig = std.posix.W.TERMSIG(status_u32);
-                break :blk std.mem.print(&reason_buf, "labelle killed by signal {d}", .{@intFromEnum(sig)}) catch "labelle killed";
+                break :blk std.mem.print(&reason_buf, "labelle killed by signal {d}", .{@backingInt(sig)}) catch "labelle killed";
             } else {
                 // Stopped/continued statuses don't fit the "child
                 // exited" exit-decoding contract. The kernel

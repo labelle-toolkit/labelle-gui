@@ -139,10 +139,15 @@ When zgui is built with `with_te = true`:
 
 ## Toolchain & dep pinning notes
 
-This project targets **Zig 0.16.0** (`build.zig.zon` `minimum_zig_version`, mirrored by `.github/workflows/ci.yml`). Almost every other repo in the toolkit is on 0.16.0 too; `flying-platform-labelle` is the lone holdout still on 0.15.2 — when building the example project locally, switch toolchains.
+This project targets **Zig 0.17.1** (`build.zig.zon` `minimum_zig_version`, mirrored by `.github/workflows/ci.yml`).
 
-`build.zig.zon` pins the three zig-gamedev deps (`zgui`, `zglfw`, `zopengl`) to specific commits compatible with 0.16. If you bump these:
+`build.zig.zon` pins the zig-gamedev deps (`zgui`, `zglfw`, `zopengl`, `zstbi`) and `nfd` (upstream `fabioarnold/nfd-zig`) to specific commits compatible with 0.17. Known gaps on 0.17.1:
+
+- `zgui` main (`1260767`) still calls the removed `std.fmt.bufPrintZ` (`src/gui.zig` `formatZ`, `src/te.zig`), so the gui exe and `gui-test` only compile against a patched checkout: `zig build --fork=<patched zgui>`.
+- `zspec` has no 0.17 release; `zig build test` needs `--fork=<checkout of apotema/zspec#49>` until one ships.
+
+If you bump these:
 
 - `zglfw` 5-arg `createWindow` signature is what `main.zig:67` expects.
 - `zgui` must keep `with_te = true` available — `gui_tests.zig` depends on the ImGui Test Engine binding.
-- Verify against the current Zig version (`zig version`) before merging — upstream main moves fast and may break against 0.16 once 0.17 lands.
+- Verify against the current Zig version (`zig version`) before merging — upstream main moves fast and may break against the pinned toolchain.

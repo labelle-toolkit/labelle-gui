@@ -129,7 +129,7 @@ fn renderViewportContent(app: *App) void {
 
     const tex_ref: zgui.TextureRef = .{
         .tex_data = null,
-        .tex_id = @enumFromInt(@as(u64, app.game_view.tex_id)),
+        .tex_id = @fromBackingInt(@as(u64, app.game_view.tex_id)),
     };
     // Capture the image's screen-rect *before* drawing so we can map
     // mouse coords back into IOSurface space for the input-uplink

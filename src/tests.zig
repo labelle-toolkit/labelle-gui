@@ -355,15 +355,15 @@ pub const CompilerTests = struct {
 
 pub const CompilerStateTests = struct {
     test "idle state is initial state" {
-        try expect.equal(@intFromEnum(compiler.CompilerState.idle), 0);
+        try expect.equal(@backingInt(compiler.CompilerState.idle), 0);
     }
 
     test "all states are distinct" {
-        try expect.notEqual(@intFromEnum(compiler.CompilerState.idle), @intFromEnum(compiler.CompilerState.generating));
-        try expect.notEqual(@intFromEnum(compiler.CompilerState.generating), @intFromEnum(compiler.CompilerState.building));
-        try expect.notEqual(@intFromEnum(compiler.CompilerState.building), @intFromEnum(compiler.CompilerState.running));
-        try expect.notEqual(@intFromEnum(compiler.CompilerState.running), @intFromEnum(compiler.CompilerState.failed));
-        try expect.notEqual(@intFromEnum(compiler.CompilerState.failed), @intFromEnum(compiler.CompilerState.success));
+        try expect.notEqual(@backingInt(compiler.CompilerState.idle), @backingInt(compiler.CompilerState.generating));
+        try expect.notEqual(@backingInt(compiler.CompilerState.generating), @backingInt(compiler.CompilerState.building));
+        try expect.notEqual(@backingInt(compiler.CompilerState.building), @backingInt(compiler.CompilerState.running));
+        try expect.notEqual(@backingInt(compiler.CompilerState.running), @backingInt(compiler.CompilerState.failed));
+        try expect.notEqual(@backingInt(compiler.CompilerState.failed), @backingInt(compiler.CompilerState.success));
     }
 };
 
@@ -4741,7 +4741,7 @@ pub const PreviewBinaryPlaneTests = struct {
     fn writeBinaryFrame(fd: c_int, kind: preview.BinaryFrameKind, payload: []const u8) !void {
         var header: [6]u8 = undefined;
         header[0] = preview.binary_magic;
-        header[1] = @intFromEnum(kind);
+        header[1] = @backingInt(kind);
         std.mem.writeInt(u32, header[2..6], @intCast(payload.len), .little);
         try writeAll(fd, &header);
         if (payload.len > 0) try writeAll(fd, payload);
