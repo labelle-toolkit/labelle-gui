@@ -116,7 +116,7 @@ pub const Bye = struct {
 /// How long to wait for the spawned `labelle run` subprocess to
 /// dial back into the listener before declaring the preview
 /// `.crashed`. The CLI runs `zig build` first (cold builds can take
-/// 30-60+ seconds for a sokol+imgui game), so the timeout must cover
+/// 30-60+ seconds for an imgui game), so the timeout must cover
 /// the build phase + the game's own startup, not just the network
 /// connect. A proper fix would distinguish "build pending" (child
 /// alive, no connection yet) from "really crashed" (child exited)
@@ -658,7 +658,7 @@ pub const PreviewSession = struct {
     /// once per editor frame from the Compiler Output panel so the
     /// build phase's progress (the `zig build` step running inside
     /// `labelle run`, which is cold-cache 30-60+ seconds for a
-    /// sokol+imgui game) is visible live instead of only on `.crashed`.
+    /// imgui game) is visible live instead of only on `.crashed`.
     ///
     /// Returned slice borrows from `stderr_buf`; the caller must copy
     /// before the next `poll()` invocation if it needs to retain the

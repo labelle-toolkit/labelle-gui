@@ -38,7 +38,7 @@ pub const ProjectFolders = struct {
 /// Mirrors a subset of `labelle-assembler`'s `config.Backend` enum.
 /// Order/spelling must match so the ZON `.backend = .raylib` literal parses
 /// identically in both binaries.
-pub const Backend = enum { raylib, sokol, sdl, bgfx, wgpu, null };
+pub const Backend = enum { raylib, sdl, bgfx, wgpu, null };
 
 /// Mirrors `labelle-assembler`'s `config.EcsChoice`.
 pub const EcsChoice = enum { mock, zig_ecs, zflecs, mr_ecs };

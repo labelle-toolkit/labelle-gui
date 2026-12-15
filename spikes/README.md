@@ -50,30 +50,6 @@ cd 02-dynamic-loading && zig build run
 
 **Best for:** Power user plugins, third-party extensions
 
-### 03-lua-scripting
-
-**Status:** Working (Mock implementation)
-
-Lua scripting integration for user scripts. Currently uses a mock implementation to demonstrate the architecture.
-
-```bash
-cd 03-lua-scripting && zig build run
-```
-
-**Pros:**
-- Safe sandboxed execution
-- Easy for non-programmers to write
-- Hot-reloading is trivial
-- Cross-platform scripts
-- No compilation needed
-
-**Cons:**
-- Performance overhead for script calls
-- Limited access to system resources (by design)
-- Requires embedding Lua runtime
-
-**Best for:** User macros, simple automation, theming
-
 ### 04-imgui-modules
 
 **Status:** Working
@@ -111,25 +87,6 @@ cd 05-dynamic-imgui && zig build run
 
 **Best for:** Seeing dynamic plugins with real UI
 
-### 06-lua-imgui
-
-**Status:** Working (Mock implementation)
-
-Lua scripts with ImGui panels. Scripts are parsed for metadata, host renders UI based on plugin type.
-
-```bash
-cd 06-lua-imgui && zig build run
-```
-
-**Features:**
-- Counter script with increment/decrement
-- Color Picker script with presets
-- Notepad script with text editor
-- Lua Console showing script actions
-- Scripts loaded from .lua files
-
-**Best for:** Seeing Lua scripting with real UI
-
 ## Recommendations
 
 ### Hybrid Approach
@@ -140,33 +97,16 @@ For Labelle GUI, a hybrid approach is recommended:
 
 2. **Advanced Plugins:** Support dynamic loading (spike 02) for power users who want to create compiled plugins with full access.
 
-3. **User Scripts:** Use Lua scripting (spike 03) for simple automation, custom tools, and safe user scripting.
-
 ### Implementation Priority
 
 1. Start with compile-time modules for core features
-2. Add Lua scripting for user customization
-3. Consider dynamic loading for advanced use cases later
-
-### Real Lua Integration
-
-For actual Lua integration, use [ziglua](https://github.com/natecraddock/ziglua):
-
-```zig
-// build.zig.zon
-.dependencies = .{
-    .ziglua = .{
-        .url = "https://github.com/natecraddock/ziglua/archive/refs/heads/main.tar.gz",
-        // Add hash after first build attempt
-    },
-},
-```
+2. Consider dynamic loading for advanced use cases later
 
 ## Running All Spikes
 
 ```bash
 # From spikes/ directory
-for spike in 01-* 02-* 03-* 04-* 05-* 06-*; do
+for spike in 01-* 02-* 04-* 05-*; do
     echo "=== Running $spike ==="
     (cd "$spike" && zig build run)
     echo

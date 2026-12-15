@@ -41,7 +41,7 @@
 //! 1. Build/mutate a `Tree` of elements (authored from a scene/prefab).
 //! 2. `layout.apply(&tree, root, screen)` to compute every `rect`.
 //! 3. Feed input: `focus.navigate` / `tree.pointerRelease` (drains
-//!    `ui__clicked` events for the game / Lua bus).
+//!    `ui__clicked` events for the game's event bus).
 //! 4. `render.build(alloc, &tree, .{...})` → a `DrawList`; iterate it and map
 //!    each `DrawCmd` to a backend draw call. That call site is the only
 //!    cross-repo seam, and it is GPU-type-free by construction.
@@ -49,8 +49,7 @@
 //! ## Retained, not immediate
 //!
 //! A `Tree` is built once, then mutated across frames — element identity
-//! (`ElementId`) is stable, so gameplay code, Lua (via the #237 event
-//! contract), and the layout/focus passes all key off ids that persist.
+//! (`ElementId`) is stable, so gameplay code and the layout/focus passes all key off ids that persist.
 //! This mirrors how the engine treats other entities and is what lets a
 //! HUD element be flipped visible/invisible or re-themed without a rebuild.
 
@@ -256,8 +255,8 @@ pub const Text = struct {
 pub const ButtonState = enum { normal, hovered, focused, pressed, disabled };
 
 /// `UiButton` — a focusable, clickable element. On release-inside it emits
-/// `ui__clicked {id}` onto the tree's event queue; the standard event bus /
-/// Lua bindings (#237) turn that into game reactions with no engine changes.
+/// `ui__clicked {id}` onto the tree's event queue; the standard event bus
+/// turns that into game reactions with no engine changes.
 pub const Button = struct {
     /// Stable string id used in the emitted event payload (`{id}`), distinct
     /// from the numeric `ElementId` so content authors control it.
@@ -330,7 +329,7 @@ pub const Event = union(enum) {
 };
 
 /// A retained tree of UI entities. Ids are stable and never reused within a
-/// tree's lifetime, so external references (focus, gameplay, Lua) stay valid
+/// tree's lifetime, so external references (focus, gameplay) stay valid
 /// as children are added/removed. Children are tracked as a flat parent
 /// pointer plus a per-node order index; `childrenOf` reconstructs order.
 pub const Tree = struct {

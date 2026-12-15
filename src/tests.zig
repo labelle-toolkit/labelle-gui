@@ -2452,7 +2452,7 @@ pub const ProjectFileTests = struct {
             .title = "Factory Overrides",
             .width = 1920,
             .height = 1080,
-            .backend = .sokol,
+            .backend = .bgfx,
             .initial_scene = "splash",
             .engine_version = "1.36.0",
         });
@@ -2468,7 +2468,7 @@ pub const ProjectFileTests = struct {
         try expect.toBeTrue(std.mem.eql(u8, cfg.title, "Factory Overrides"));
         try expect.equal(cfg.width, 1920);
         try expect.equal(cfg.height, 1080);
-        try expect.equal(cfg.backend, .sokol);
+        try expect.equal(cfg.backend, .bgfx);
         try expect.toBeTrue(std.mem.eql(u8, cfg.initial_scene, "splash"));
         try expect.toBeTrue(std.mem.eql(u8, cfg.engine_version, "1.36.0"));
         // Non-overridden fields keep their ProjectConfigFactory
@@ -2508,7 +2508,7 @@ pub const ProjectFileTests = struct {
             \\    .width = 1024,
             \\    .height = 768,
             \\    .target_fps = 60,
-            \\    .backend = .sokol,
+            \\    .backend = .bgfx,
             \\    .ecs = .zig_ecs,
             \\    .initial_scene = "loading",
             \\    .states = .{ "loading", "playing" },
@@ -2542,7 +2542,7 @@ pub const ProjectFileTests = struct {
 
         const cfg = pm.current_project.?.config;
         try expect.toBeTrue(std.mem.eql(u8, cfg.name, "external_project"));
-        try expect.equal(cfg.backend, .sokol);
+        try expect.equal(cfg.backend, .bgfx);
         try expect.equal(cfg.ecs, .zig_ecs);
         try expect.toBeTrue(std.mem.eql(u8, cfg.initial_scene, "loading"));
         try expect.equal(cfg.resources.len, 1);
@@ -2564,7 +2564,7 @@ pub const ProjectFileTests = struct {
             \\    .width = 1024,
             \\    .height = 768,
             \\    .target_fps = 60,
-            \\    .backend = .sokol,
+            \\    .backend = .bgfx,
             \\    .ecs = .zig_ecs,
             \\    .initial_scene = "loading",
             \\    .states = .{ "loading", "playing" },
@@ -2790,7 +2790,7 @@ pub const ProjectFileTests = struct {
             \\    .width = 1024,
             \\    .height = 768,
             \\    .target_fps = 60,
-            \\    .backend = .sokol,
+            \\    .backend = .bgfx,
             \\    .ecs = .zig_ecs,
             \\    .initial_scene = "loading",
             \\    .states = .{ "loading", "playing" },
@@ -2856,7 +2856,7 @@ pub const ProjectFileTests = struct {
             \\    .width = 1024,
             \\    .height = 768,
             \\    .target_fps = 60,
-            \\    .backend = .sokol,
+            \\    .backend = .bgfx,
             \\    .ecs = .zig_ecs,
             \\    .initial_scene = "loading",
             \\    .states = .{ "loading", "playing", "debug", "menu" },
