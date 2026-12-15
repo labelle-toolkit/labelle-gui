@@ -657,7 +657,7 @@ pub const PreviewSession = struct {
     /// advance the internal cursor past them. Designed to be called
     /// once per editor frame from the Compiler Output panel so the
     /// build phase's progress (the `zig build` step running inside
-    /// `labelle run`, which is cold-cache 30-60+ seconds for a
+    /// `labelle run`, which is cold-cache 30-60+ seconds for an
     /// imgui game) is visible live instead of only on `.crashed`.
     ///
     /// Returned slice borrows from `stderr_buf`; the caller must copy
