@@ -9,7 +9,7 @@
 //! (`.listening` / `.connecting` / `.running`), the panel also tails the
 //! spawned `labelle run` subprocess's stderr live. The fix here is for
 //! the user-perceived freeze during the CLI subprocess's cold `zig build`
-//! phase (sokol+imgui cold builds run 30-60+ seconds) — previously the
+//! phase (imgui game cold builds run 30-60+ seconds) — previously the
 //! Game View said "connecting…" for the whole window with zero feedback,
 //! and stderr was only surfaced on `.crashed`. The `consumeStderr` cursor
 //! advances each frame, so each panel render appends only the newly-

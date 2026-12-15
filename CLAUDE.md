@@ -43,7 +43,7 @@ toolkit is currently developed against. Look there for current `project.labelle`
 `scenes/*.jsonc`, prefab/component shapes, and resource manifests rather
 than guessing or grabbing from older examples in this tree. The
 assembler's `examples/` directory has stripped-down minimal projects for
-each backend (`raylib`, `sokol`, etc.) that are also kept current.
+each backend (`raylib`, `bgfx`, etc.) that are also kept current.
 
 ## project.labelle pass-through
 
