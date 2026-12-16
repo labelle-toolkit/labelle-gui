@@ -36,9 +36,19 @@ pub const ProjectFolders = struct {
 };
 
 /// Mirrors a subset of `labelle-assembler`'s `config.Backend` enum.
-/// Order/spelling must match so the ZON `.backend = .raylib` literal parses
+/// Order/spelling must match so the ZON `.backend = .bgfx` literal parses
 /// identically in both binaries.
-pub const Backend = enum { raylib, sdl, bgfx, wgpu, null };
+pub const Backend = enum { sdl, bgfx, wgpu, null };
+
+/// The backend of a new project, and the one a project that names a
+/// removed backend opens on.
+pub const default_backend: Backend = .bgfx;
+
+/// Backends the toolkit removed (labelle-assembler#913). A `project.labelle`
+/// that still says `.backend = .<one of these>` is not a `Backend` any
+/// more, so a plain parse fails. `loadProject` opens it on
+/// `default_backend` instead, marks it dirty and sets `Project.load_notice`.
+pub const removed_backends = [_][]const u8{"raylib"};
 
 /// Mirrors `labelle-assembler`'s `config.EcsChoice`.
 pub const EcsChoice = enum { mock, zig_ecs, zflecs, mr_ecs };
@@ -69,7 +79,7 @@ pub const ProjectConfig = struct {
     width: u32 = 800,
     height: u32 = 600,
     target_fps: u32 = 60,
-    backend: Backend = .raylib,
+    backend: Backend = default_backend,
     ecs: EcsChoice = .zig_ecs,
     initial_scene: []const u8 = "main",
     core_version: []const u8 = "1.12.0",
@@ -108,6 +118,10 @@ pub const Project = struct {
     /// picker; can grow later when the project tree starts exposing
     /// nested scene folders.
     scenes_cache: ?[]const []const u8 = null,
+    /// A message for the user about how `loadProject` read the file, e.g.
+    /// that its backend was removed and replaced (see `removed_backends`).
+    /// null when the file loaded as written. Owned by `arena`.
+    load_notice: ?[]const u8 = null,
 
     const Self = @This();
 
@@ -319,7 +333,25 @@ pub const ProjectManager = struct {
         errdefer arena.deinit();
 
         const arena_alloc = arena.allocator();
-        const source = try arena_alloc.dupeZ(u8, raw);
+        var source = try arena_alloc.dupeZ(u8, raw);
+
+        // A backend the toolkit removed would fail the parse below with a
+        // bare `error.ParseZon`. Open the project on the default backend
+        // instead and tell the user (labelle-gui#222).
+        var load_notice: ?[]const u8 = null;
+        if (findRemovedBackend(source)) |removed| {
+            source = try std.mem.concatWithSentinel(arena_alloc, u8, &.{
+                source[0..removed.start],
+                "." ++ @tagName(default_backend),
+                source[removed.end..],
+            }, 0);
+            load_notice = try std.fmt.allocPrint(
+                arena_alloc,
+                "The {s} backend was removed. This project now uses {s}; save it to update project.labelle.",
+                .{ removed.name, @tagName(default_backend) },
+            );
+            std.log.warn("{s}: {s}", .{ file_path, load_notice.? });
+        }
 
         // Real-world project.labelle files (e.g. ../flying-platform-labelle/)
         // carry fields the assembler models that we don't yet — states,
@@ -352,8 +384,10 @@ pub const ProjectManager = struct {
             .dir = try arena_alloc.dupe(u8, dir_path),
             .config = parsed,
             .extras = extras,
-            .is_dirty = false,
+            // A replaced backend is an unsaved change.
+            .is_dirty = load_notice != null,
             .scenes_cache = null,
+            .load_notice = load_notice,
         };
 
         if (self.current_project) |old| old.deinit();
@@ -482,6 +516,55 @@ fn extractUnmodeledFields(arena: std.mem.Allocator, raw: []const u8) ![]const []
         }
     }
     return out.toOwnedSlice(arena);
+}
+
+const RemovedBackend = struct {
+    /// The removed backend's name, from `removed_backends`.
+    name: []const u8,
+    /// The span of the `.backend` value (`.raylib`) in the source.
+    start: usize,
+    end: usize,
+};
+
+/// Find a top-level `.backend = .<name>` whose name is in
+/// `removed_backends`. Uses the same scanner as `extractUnmodeledFields`;
+/// any other shape returns null and is left to the ZON parser.
+fn findRemovedBackend(raw: []const u8) ?RemovedBackend {
+    var i: usize = 0;
+    zon_scan.skipWsAndComments(raw, &i);
+    if (i + 1 >= raw.len or raw[i] != '.' or raw[i + 1] != '{') return null;
+    i += 2;
+
+    while (true) {
+        zon_scan.skipWsAndComments(raw, &i);
+        if (i >= raw.len or raw[i] != '.') return null;
+        i += 1; // past '.'
+        const name_start = i;
+        while (i < raw.len and (std.ascii.isAlphanumeric(raw[i]) or raw[i] == '_')) i += 1;
+        const name = raw[name_start..i];
+        if (name.len == 0) return null;
+
+        zon_scan.skipWsAndComments(raw, &i);
+        if (i >= raw.len or raw[i] != '=') return null;
+        i += 1; // past '='
+        zon_scan.skipWsAndComments(raw, &i);
+        const value_start = i;
+        zon_scan.scanValue(raw, &i);
+
+        if (std.mem.eql(u8, name, "backend")) {
+            const value = std.mem.trimEnd(u8, raw[value_start..i], " \t\r\n");
+            if (value.len < 2 or value[0] != '.') return null;
+            for (removed_backends) |removed| {
+                if (std.mem.eql(u8, value[1..], removed)) {
+                    return .{ .name = removed, .start = value_start, .end = value_start + value.len };
+                }
+            }
+            return null;
+        }
+
+        zon_scan.skipWsAndComments(raw, &i);
+        if (i < raw.len and raw[i] == ',') i += 1 else return null;
+    }
 }
 
 fn skipWhitespace(raw: []const u8, i: *usize) void {

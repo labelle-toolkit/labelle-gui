@@ -99,9 +99,9 @@ test "tests:beforeAll" {
 }
 
 pub const ProjectConfigTests = struct {
-    test "defaults to raylib backend" {
+    test "defaults to bgfx backend" {
         const cfg = project.ProjectConfig{ .name = "test" };
-        try expect.equal(cfg.backend, .raylib);
+        try expect.equal(cfg.backend, .bgfx);
     }
 
     test "defaults to zig_ecs" {
@@ -2337,7 +2337,7 @@ pub const ProjectFileTests = struct {
         defer allocator.free(content);
 
         try expect.toBeTrue(std.mem.indexOf(u8, content, ".name = \"test_project\"") != null);
-        try expect.toBeTrue(std.mem.indexOf(u8, content, ".backend = .raylib") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, ".backend = .bgfx") != null);
         try expect.toBeTrue(std.mem.indexOf(u8, content, ".ecs = .zig_ecs") != null);
         try expect.toBeTrue(std.mem.indexOf(u8, content, ".initial_scene = \"main\"") != null);
     }
@@ -2452,7 +2452,7 @@ pub const ProjectFileTests = struct {
             .title = "Factory Overrides",
             .width = 1920,
             .height = 1080,
-            .backend = .bgfx,
+            .backend = .wgpu,
             .initial_scene = "splash",
             .engine_version = "1.36.0",
         });
@@ -2468,7 +2468,7 @@ pub const ProjectFileTests = struct {
         try expect.toBeTrue(std.mem.eql(u8, cfg.title, "Factory Overrides"));
         try expect.equal(cfg.width, 1920);
         try expect.equal(cfg.height, 1080);
-        try expect.equal(cfg.backend, .bgfx);
+        try expect.equal(cfg.backend, .wgpu);
         try expect.toBeTrue(std.mem.eql(u8, cfg.initial_scene, "splash"));
         try expect.toBeTrue(std.mem.eql(u8, cfg.engine_version, "1.36.0"));
         // Non-overridden fields keep their ProjectConfigFactory
@@ -2508,7 +2508,7 @@ pub const ProjectFileTests = struct {
             \\    .width = 1024,
             \\    .height = 768,
             \\    .target_fps = 60,
-            \\    .backend = .bgfx,
+            \\    .backend = .wgpu,
             \\    .ecs = .zig_ecs,
             \\    .initial_scene = "loading",
             \\    .states = .{ "loading", "playing" },
@@ -2542,7 +2542,7 @@ pub const ProjectFileTests = struct {
 
         const cfg = pm.current_project.?.config;
         try expect.toBeTrue(std.mem.eql(u8, cfg.name, "external_project"));
-        try expect.equal(cfg.backend, .bgfx);
+        try expect.equal(cfg.backend, .wgpu);
         try expect.equal(cfg.ecs, .zig_ecs);
         try expect.toBeTrue(std.mem.eql(u8, cfg.initial_scene, "loading"));
         try expect.equal(cfg.resources.len, 1);
@@ -2761,8 +2761,86 @@ pub const ProjectFileTests = struct {
 
         try expect.toBeTrue(pm2.current_project != null);
         try expect.toBeTrue(std.mem.eql(u8, pm2.current_project.?.config.name, "round_trip"));
-        try expect.equal(pm2.current_project.?.config.backend, .raylib);
+        try expect.equal(pm2.current_project.?.config.backend, .bgfx);
         try expect.equal(pm2.current_project.?.config.ecs, .zig_ecs);
+    }
+
+    // labelle-gui#222: raylib was removed from `Backend`. A project saved
+    // with `.backend = .raylib` must still open, on the default backend,
+    // with a notice and as an unsaved change, instead of a bare ParseZon.
+    test "loadProject opens a removed-backend project on bgfx with a notice" {
+        const allocator = std.testing.allocator;
+        const temp_dir = try createTempDir(allocator);
+        defer deleteTempDir(allocator, temp_dir);
+
+        const labelle_path = try std.fs.path.join(allocator, &.{ temp_dir, "project.labelle" });
+        defer allocator.free(labelle_path);
+
+        const legacy =
+            \\.{
+            \\    // a raylib game
+            \\    .name = "legacy_raylib",
+            \\    .gui = .{ .plugin = "imgui", .note = ".backend = .raylib" },
+            \\    .backend = .raylib,
+            \\    .ecs = .zig_ecs,
+            \\    .states = .{ "loading", "playing" },
+            \\}
+            \\
+        ;
+        std.Io.Dir.cwd().writeFile(io_global.io(), .{
+            .sub_path = labelle_path,
+            .data = legacy,
+        }) catch unreachable;
+
+        {
+            var pm = project.ProjectManager.init(allocator);
+            defer pm.deinit();
+            try pm.loadProject(temp_dir);
+
+            const proj = pm.current_project.?;
+            try expect.equal(proj.config.backend, .bgfx);
+            try expect.toBeTrue(std.mem.eql(u8, proj.config.name, "legacy_raylib"));
+            try expect.toBeTrue(proj.is_dirty);
+            const notice = proj.load_notice orelse return error.TestExpectedNotice;
+            try expect.toBeTrue(std.mem.indexOf(u8, notice, "raylib backend was removed") != null);
+            try expect.toBeTrue(std.mem.indexOf(u8, notice, "bgfx") != null);
+
+            // Saving writes the new backend and keeps the unmodeled fields,
+            // including the string that only looks like a backend field.
+            try pm.saveProject(temp_dir);
+        }
+
+        const content = try std.Io.Dir.cwd().readFileAlloc(io_global.io(), labelle_path, allocator, .limited(1024 * 1024));
+        defer allocator.free(content);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "    .backend = .bgfx,") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, ".note = \".backend = .raylib\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, ".states = .{ \"loading\", \"playing\" }") != null);
+
+        // The saved file loads as written: no notice, not dirty.
+        var pm2 = project.ProjectManager.init(allocator);
+        defer pm2.deinit();
+        try pm2.loadProject(temp_dir);
+        try expect.equal(pm2.current_project.?.config.backend, .bgfx);
+        try expect.toBeTrue(pm2.current_project.?.load_notice == null);
+        try expect.toBeTrue(!pm2.current_project.?.is_dirty);
+    }
+
+    test "loadProject still refuses an unknown backend" {
+        const allocator = std.testing.allocator;
+        const temp_dir = try createTempDir(allocator);
+        defer deleteTempDir(allocator, temp_dir);
+
+        const labelle_path = try std.fs.path.join(allocator, &.{ temp_dir, "project.labelle" });
+        defer allocator.free(labelle_path);
+
+        std.Io.Dir.cwd().writeFile(io_global.io(), .{
+            .sub_path = labelle_path,
+            .data = ".{ .name = \"x\", .backend = .not_a_backend }",
+        }) catch unreachable;
+
+        var pm = project.ProjectManager.init(allocator);
+        defer pm.deinit();
+        try expect.toBeTrue(std.meta.isError(pm.loadProject(temp_dir)));
     }
 
     // Regression for #125: opening flying-platform-labelle in the gui
