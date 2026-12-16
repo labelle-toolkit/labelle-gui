@@ -269,14 +269,15 @@ pub fn buildSpawnArgv(
 /// `preview_mode.zig` for the consumer half. Extracted from `start()`
 /// so the env-mutation contract (#131) is unit-testable without
 /// spawning a child process. `port` is the editor's listening port.
-/// Returns `error.OutOfMemory` only if formatting the address into
-/// the temp buffer overflows — `"127.0.0.1:65535\x00"` fits in 32
-/// bytes so this is defensive.
+/// Returns `error.OutOfMemory` if formatting the address into the
+/// temp buffer overflows (defensive: `"127.0.0.1:65535\x00"` fits in
+/// 32 bytes) or if libc `setenv` fails, which it only does for lack
+/// of memory (ENOMEM) given this constant, valid name.
 pub fn setPreviewEnv(port: u16) error{OutOfMemory}!void {
     var addr_buf: [32]u8 = undefined;
     const addr_str = std.fmt.bufPrintZ(&addr_buf, "127.0.0.1:{d}", .{port}) catch
         return error.OutOfMemory;
-    _ = setenv("LABELLE_PREVIEW", addr_str.ptr, 1);
+    if (setenv("LABELLE_PREVIEW", addr_str.ptr, 1) != 0) return error.OutOfMemory;
 }
 
 /// Clear the `LABELLE_PREVIEW` environment variable. Idempotent —
