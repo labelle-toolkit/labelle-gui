@@ -83,7 +83,7 @@ pub const SceneState = struct {
     prefab_picker_count: usize = 0,
     /// Filter buffer for the picker's search box. Stays sticky across
     /// reopenings — same convenience the resources panel has.
-    prefab_picker_filter: [64:0]u8 = [_:0]u8{0} ** 64,
+    prefab_picker_filter: [64:0]u8 = @splat(0),
     /// Index of an entity the user has requested to delete and which
     /// requires confirmation before removal (prefab instances + any
     /// entity carrying non-Position components or a comment). The

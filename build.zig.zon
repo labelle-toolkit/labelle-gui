@@ -2,38 +2,31 @@
     .name = .labelle_gui,
     .version = "0.5.0",
     .fingerprint = 0x3fd05a33857eec15,
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zgui = .{
-            .url = "git+https://github.com/zig-gamedev/zgui?ref=main#bfbebed372723d1f585f86fc0a550232b3427f4d",
-            .hash = "zgui-0.6.0-dev--L6sZJhIbgAjWdK5h6xuVUrsOcD-RdqEOEPf03Zgi4mF",
+            .url = "git+https://github.com/zig-gamedev/zgui?ref=refs/pull/124/head#a8f471ad32ef60954093aae1bda630e53d383848",
+            .hash = "zgui-0.6.0-dev--L6sZG9TbgAnml7KyqQzswEHCwEXawNOOEFn6Cj61kCJ",
         },
         .zglfw = .{
-            .url = "git+https://github.com/zig-gamedev/zglfw?ref=main#51003c105d23db378bb59ce415a387b22f1b0892",
-            .hash = "zglfw-0.10.0-dev-zgVDNIy4IQDJNRy4jrP1As-SZxfJpuWhU1iJ-wBab_VD",
+            .url = "git+https://github.com/zig-gamedev/zglfw?ref=main#09da5a3e4b4a7837a3b68a709786c3dd96f92005",
+            .hash = "zglfw-0.10.0-dev-zgVDNKO8IQAbkQrglgCNknVxpoBaT_vIk3j6UQw4m2es",
         },
         .zopengl = .{
-            .url = "git+https://github.com/zig-gamedev/zopengl?ref=main#29908b1ba2d91baf91e348f6cd192630488d77b6",
-            .hash = "zopengl-0.6.0-dev-5-tnz32mDgB82moljuLD0fmbj1mU3NSCXjzttpmoV2iP",
+            .url = "git+https://github.com/zig-gamedev/zopengl?ref=main#3ae35b0baf11fb402c5d559715585bfb381ae63b",
+            .hash = "zopengl-0.6.0-dev-5-tnzwqkDgBbDbhJMhgzO_3aY8uRhMdZ5RjohIrvjevr",
         },
         .nfd = .{
-            .url = "git+https://github.com/apotema/nfd-zig.git?ref=feat/zig-0.16-migration#f1710340688d72201da59b1571285ffddf700352",
-            .hash = "nfd-0.1.0-y82kbsSLBgCxj9gDvxK7fxPFYnI3oe2wWx6M9ykp9Gio",
+            .url = "git+https://github.com/fabioarnold/nfd-zig?ref=master#84b50f5a9d37476b6f1ff1da6ba8a38b22625023",
+            .hash = "nfd-0.1.0-y82kbjyOBgBoCjHiYoe_zCRInYH7UAWOmXrMiQaORnEp",
         },
         .zspec = .{
-            .url = "https://github.com/apotema/zspec/archive/v0.9.2.tar.gz",
-            // Hash prefix says `0.9.1` because upstream's own
-            // `build.zig.zon` still declares `.version = "0.9.1"` at
-            // the v0.9.2 tag — Zig's package manager bakes that
-            // string into the hash and rejects manual edits with a
-            // "hash mismatch" error. The base64 portion is the only
-            // integrity-relevant part; the prefix is cosmetic
-            // metadata sourced from upstream.
-            .hash = "zspec-0.9.1-jaKLbXgMBACFwbNjflhbMyP113leoYjboxn-1UOP-FGw",
+            .url = "https://github.com/apotema/zspec/archive/v0.10.0.tar.gz",
+            .hash = "zspec-0.10.0-jaKLbbQlBABK3_qQJn5tDMF0wbJmepYdXFQug35tOur4",
         },
         .zstbi = .{
-            .url = "git+https://github.com/zig-gamedev/zstbi?ref=main#3813f5f113b26f644cfa01a30155cc76b3526e91",
-            .hash = "zstbi-0.11.0-dev-L0Ea_3GWBwAh7m54XX055vwLKPTPij5hyqyeq92MXPE2",
+            .url = "git+https://github.com/zig-gamedev/zstbi?ref=main#6b9bea1fd13eb7c8299f23605b4c6b04fccd9aa7",
+            .hash = "zstbi-0.11.0-dev-L0Ea_wGXBwCvXIzUWRNZe-6FpofI_nz4uAOQ4O0Fuxko",
         },
         // The `.flow.zon` parser + Zig-source codegen. Extracted from
         // this repo's former `flow-codegen/` sub-package into its own

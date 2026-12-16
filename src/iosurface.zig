@@ -117,7 +117,7 @@ pub const ControlBlock = extern struct {
     width: u32,
     height: u32,
     ids: [MAX_RING]IOSurfaceID,
-    _pad: [16]u8 = [_]u8{0} ** 16,
+    _pad: [16]u8 = @splat(0),
 
     /// 'IOSRFCL1' — matches the PoC's ControlBlock.MAGIC. Bumping is
     /// a protocol break with the engine producer; coordinate.
@@ -142,7 +142,7 @@ pub const Frame = struct {
 
 pub const Consumer = struct {
     shm_consumer: shm.Consumer,
-    surfaces: [MAX_RING]IOSurfaceRef = [_]IOSurfaceRef{null} ** MAX_RING,
+    surfaces: [MAX_RING]IOSurfaceRef = @splat(null),
     ring_size: u32 = 0,
     width: u32 = 0,
     height: u32 = 0,
@@ -184,7 +184,7 @@ pub const Consumer = struct {
         if (ring_size == 0 or ring_size > MAX_RING) return error.RingSizeOutOfRange;
         if (pixel_format != kPixelFormat_BGRA8) return error.PixelFormatMismatch;
 
-        var surfaces: [MAX_RING]IOSurfaceRef = [_]IOSurfaceRef{null} ** MAX_RING;
+        var surfaces: [MAX_RING]IOSurfaceRef = @splat(null);
         var looked_up: u32 = 0;
         errdefer {
             var i: u32 = 0;

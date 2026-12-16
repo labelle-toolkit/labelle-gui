@@ -59,11 +59,11 @@ pub const GizmoState = struct {
         const exclude_bufs = try makeTagBufs(a, loaded.gizmo.exclude);
 
         const entity_buf: ?[:0]u8 = if (loaded.gizmo.entity_verbatim) |t|
-            try a.dupeZ(u8, t)
+            try a.dupeSentinel(u8, t, 0)
         else
             null;
         const children_buf: ?[:0]u8 = if (loaded.gizmo.children_verbatim) |t|
-            try a.dupeZ(u8, t)
+            try a.dupeSentinel(u8, t, 0)
         else
             null;
 
@@ -153,7 +153,7 @@ fn renderTagList(s: *GizmoState, kind: TagKind) void {
         zgui.pushIntId(@intCast(i));
         defer zgui.popId();
 
-        const input_id = std.fmt.bufPrintZ(&id_buf, "##tag_{s}_{d}", .{ @tagName(kind), i }) catch "##tag";
+        const input_id = std.mem.printSentinel(&id_buf, "##tag_{s}_{d}", .{ @tagName(kind), i }, 0) catch "##tag";
         if (zgui.inputText(input_id, .{ .buf = buf })) {
             // Reflect edit into the typed tags slice. Lifetime is
             // pinned to the buffer (sentinel-terminated, never freed
@@ -162,7 +162,7 @@ fn renderTagList(s: *GizmoState, kind: TagKind) void {
             s.is_dirty = true;
         }
         zgui.sameLine(.{});
-        const x_id = std.fmt.bufPrintZ(&id_buf, "x##rm_{s}_{d}", .{ @tagName(kind), i }) catch "x";
+        const x_id = std.mem.printSentinel(&id_buf, "x##rm_{s}_{d}", .{ @tagName(kind), i }, 0) catch "x";
         if (zgui.smallButton(x_id)) {
             remove_idx = i;
         }

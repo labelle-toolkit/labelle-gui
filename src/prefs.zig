@@ -134,11 +134,14 @@ pub fn loadFromPath(allocator: std.mem.Allocator, path: []const u8) Preferences 
     defer arena.deinit();
     const a = arena.allocator();
 
-    const src = a.dupeZ(u8, raw) catch return .{};
+    const src = a.dupeSentinel(u8, raw, 0) catch return .{};
 
-    var diag: std.zon.parse.Diagnostics = .{};
-    defer diag.deinit(a);
-    const parsed = std.zon.parse.fromSlice(Preferences, a, src, &diag, .{
+    var diag: std.zon.parse.Diagnostics = undefined;
+    const parsed = std.zon.parse.fromSlice(Preferences, .{
+        .gpa = a,
+        .arena = a,
+        .source = src,
+        .diagnostics = &diag,
         .ignore_unknown_fields = true,
     }) catch |err| {
         std.log.warn("prefs: parse {s} failed: {s} — using defaults", .{ path, @errorName(err) });

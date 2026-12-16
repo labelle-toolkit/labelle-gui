@@ -129,7 +129,7 @@ pub fn renderEntity(
             // Room…), but allow longer custom names — 256 bytes
             // covers any reasonable identifier.
             var label_buf: [256:0]u8 = undefined;
-            const label = std.fmt.bufPrintZ(&label_buf, "{s}", .{extra.name}) catch continue;
+            const label = std.mem.printSentinel(&label_buf, "{s}", .{extra.name}, 0) catch continue;
             if (zgui.collapsingHeader(label, .{})) {
                 zgui.textUnformatted(extra.value_text);
             }

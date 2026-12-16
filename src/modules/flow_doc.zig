@@ -2263,14 +2263,14 @@ pub const NodeVisual = struct {
 /// `isControlNode`, so `needs_exec_in` stays false).
 pub fn isReporterTypeName(type_name: []const u8) bool {
     const reporters = [_][]const u8{
-        "BinOp",                  "Compare",               "Logic",                "Literal",
-        "Identifier",             "GetComponent",          "Concat",               "Format",
-        "IntToString",            "FloatToString",
+        "BinOp",         "Compare",           "Logic",                "Literal",
+        "Identifier",    "GetComponent",      "Concat",               "Format",
+        "IntToString",   "FloatToString",
         // Input reporters (labelle-gui#208 / flow-codegen#51): bool key/mouse
         // predicates + f32 mouse getters, read inside per-frame flows.
-        "IsKeyDown",              "IsKeyPressed",          "IsKeyReleased",
-        "IsMouseButtonDown",      "IsMouseButtonPressed",  "IsMouseButtonReleased",
-        "GetMouseX",              "GetMouseY",             "GetMouseWheel",
+            "IsKeyDown",            "IsKeyPressed",
+        "IsKeyReleased", "IsMouseButtonDown", "IsMouseButtonPressed", "IsMouseButtonReleased",
+        "GetMouseX",     "GetMouseY",         "GetMouseWheel",
     };
     for (reporters) |r| {
         if (std.mem.eql(u8, type_name, r)) return true;
@@ -2619,7 +2619,7 @@ fn renderCommentsInspector(s: *FlowDocState) void {
             s.is_dirty = true;
         }
         zgui.sameLine(.{});
-        const x_id = std.fmt.bufPrintZ(&id_buf, "x##cmt{d}", .{i}) catch "x";
+        const x_id = std.mem.printSentinel(&id_buf, "x##cmt{d}", .{i}, 0) catch "x";
         if (zgui.smallButton(x_id)) remove_idx = i;
 
         zgui.setNextItemWidth(140);
@@ -2764,7 +2764,7 @@ fn renderVariablesSidebar(s: *FlowDocState) void {
             zgui.setNextItemWidth(120);
             var name_buf: IdentBuf = undefined;
             seedBuf(&name_buf, v.name);
-            const name_id = std.fmt.bufPrintZ(&id_buf, "##vname{d}", .{i}) catch "##vn";
+            const name_id = std.mem.printSentinel(&id_buf, "##vname{d}", .{i}, 0) catch "##vn";
             if (zgui.inputText(name_id, .{ .buf = &name_buf })) {
                 v.name = dupZ(a, &name_buf) catch v.name;
                 s.is_dirty = true;
@@ -2775,33 +2775,33 @@ fn renderVariablesSidebar(s: *FlowDocState) void {
             zgui.setNextItemWidth(90);
             var def_buf: ValueBuf = undefined;
             seedBuf(&def_buf, v.default_text);
-            const def_id = std.fmt.bufPrintZ(&id_buf, "##vdef{d}", .{i}) catch "##vd";
+            const def_id = std.mem.printSentinel(&id_buf, "##vdef{d}", .{i}, 0) catch "##vd";
             if (zgui.inputText(def_id, .{ .buf = &def_buf })) {
                 const txt = std.mem.sliceTo(&def_buf, 0);
                 v.default_text = flow_io.normalizeValueText(a, txt) catch v.default_text;
                 s.is_dirty = true;
             }
             zgui.sameLine(.{});
-            const x_id = std.fmt.bufPrintZ(&id_buf, "x##vx{d}", .{i}) catch "x";
+            const x_id = std.mem.printSentinel(&id_buf, "x##vx{d}", .{i}, 0) catch "x";
             if (zgui.smallButton(x_id)) remove_idx = i;
 
             // `+ Get / + Set / + Change` (+ Clear / Has Value for nullables)
             // synthesize one of the variable-op nodes (RFC §4) pre-named
             // to this variable, so the author isn't retyping a name.
-            const get_id = std.fmt.bufPrintZ(&id_buf, "Get##g{d}", .{i}) catch "Get";
+            const get_id = std.mem.printSentinel(&id_buf, "Get##g{d}", .{i}, 0) catch "Get";
             if (zgui.smallButton(get_id)) addVarOpNode(s, .get_variable, v.name) catch |err| nodeAddErr(err);
             zgui.sameLine(.{});
-            const set_id = std.fmt.bufPrintZ(&id_buf, "Set##s{d}", .{i}) catch "Set";
+            const set_id = std.mem.printSentinel(&id_buf, "Set##s{d}", .{i}, 0) catch "Set";
             if (zgui.smallButton(set_id)) addVarOpNode(s, .set_variable, v.name) catch |err| nodeAddErr(err);
             zgui.sameLine(.{});
-            const chg_id = std.fmt.bufPrintZ(&id_buf, "Change##c{d}", .{i}) catch "Change";
+            const chg_id = std.mem.printSentinel(&id_buf, "Change##c{d}", .{i}, 0) catch "Change";
             if (zgui.smallButton(chg_id)) addVarOpNode(s, .change_variable, v.name) catch |err| nodeAddErr(err);
             if (v.isNullable()) {
                 zgui.sameLine(.{});
-                const clr_id = std.fmt.bufPrintZ(&id_buf, "Clear##cl{d}", .{i}) catch "Clear";
+                const clr_id = std.mem.printSentinel(&id_buf, "Clear##cl{d}", .{i}, 0) catch "Clear";
                 if (zgui.smallButton(clr_id)) addVarOpNode(s, .clear_variable, v.name) catch |err| nodeAddErr(err);
                 zgui.sameLine(.{});
-                const hv_id = std.fmt.bufPrintZ(&id_buf, "HasValue##hv{d}", .{i}) catch "HasValue";
+                const hv_id = std.mem.printSentinel(&id_buf, "HasValue##hv{d}", .{i}, 0) catch "HasValue";
                 if (zgui.smallButton(hv_id)) addVarOpNode(s, .has_value_variable, v.name) catch |err| nodeAddErr(err);
             }
         }
@@ -2949,10 +2949,11 @@ fn renderEventNameCombo(s: *FlowDocState, label: [:0]const u8, event_ref: *[]con
     seedBuf(&custom, event_ref.*);
     zgui.setNextItemWidth(220);
     var name_id_buf: [48]u8 = undefined;
-    const custom_id = std.fmt.bufPrintZ(
+    const custom_id = std.mem.printSentinel(
         &name_id_buf,
         "{s}_custom",
         .{label},
+        0,
     ) catch label;
     if (zgui.inputText(custom_id, .{ .buf = &custom })) {
         const raw = std.mem.sliceTo(&custom, 0);
@@ -2978,7 +2979,7 @@ fn renderParamsEditor(s: *FlowDocState) void {
         zgui.setNextItemWidth(110);
         var name_buf: IdentBuf = undefined;
         seedBuf(&name_buf, p.name);
-        const name_id = std.fmt.bufPrintZ(&id_buf, "##pname{d}", .{i}) catch "##pn";
+        const name_id = std.mem.printSentinel(&id_buf, "##pname{d}", .{i}, 0) catch "##pn";
         if (zgui.inputText(name_id, .{ .buf = &name_buf })) {
             p.name = dupZ(a, &name_buf) catch p.name;
             s.is_dirty = true;
@@ -2987,7 +2988,7 @@ fn renderParamsEditor(s: *FlowDocState) void {
         zgui.setNextItemWidth(70);
         var type_buf: IdentBuf = undefined;
         seedBuf(&type_buf, p.type_name);
-        const type_id = std.fmt.bufPrintZ(&id_buf, "##ptype{d}", .{i}) catch "##pt";
+        const type_id = std.mem.printSentinel(&id_buf, "##ptype{d}", .{i}, 0) catch "##pt";
         if (zgui.inputText(type_id, .{ .buf = &type_buf })) {
             p.type_name = dupZ(a, &type_buf) catch p.type_name;
             s.is_dirty = true;
@@ -2996,7 +2997,7 @@ fn renderParamsEditor(s: *FlowDocState) void {
         zgui.setNextItemWidth(80);
         var def_buf: ValueBuf = undefined;
         seedBuf(&def_buf, p.default_text orelse "");
-        const def_id = std.fmt.bufPrintZ(&id_buf, "##pdef{d}", .{i}) catch "##pd";
+        const def_id = std.mem.printSentinel(&id_buf, "##pdef{d}", .{i}, 0) catch "##pd";
         if (zgui.inputText(def_id, .{ .buf = &def_buf })) {
             const txt = std.mem.sliceTo(&def_buf, 0);
             // The raw text is normalised to canonical JSON value text so
@@ -3010,7 +3011,7 @@ fn renderParamsEditor(s: *FlowDocState) void {
             s.is_dirty = true;
         }
         zgui.sameLine(.{});
-        const x_id = std.fmt.bufPrintZ(&id_buf, "x##prm{d}", .{i}) catch "x";
+        const x_id = std.mem.printSentinel(&id_buf, "x##prm{d}", .{i}, 0) catch "x";
         if (zgui.smallButton(x_id)) remove_idx = i;
     }
     zgui.textDisabled("(name / type / default — default may be blank)", .{});
@@ -3260,7 +3261,7 @@ fn renderPluginPaletteSections(s: *FlowDocState) void {
 
     var label_buf: [128:0]u8 = undefined;
     for (cat_buf[0..cat_count]) |category| {
-        const label = std.fmt.bufPrintZ(&label_buf, "{s}##cat_{s}", .{ category, category }) catch continue;
+        const label = std.mem.printSentinel(&label_buf, "{s}##cat_{s}", .{ category, category }, 0) catch continue;
         if (zgui.collapsingHeader(label, .{ .default_open = true })) {
             for (node_catalog.entries) |e| {
                 if (!std.mem.eql(u8, e.category, category)) continue;
@@ -3277,10 +3278,11 @@ fn renderPluginPaletteSections(s: *FlowDocState) void {
                 // Button label includes the display name; the dotted
                 // form goes in the tooltip.
                 var btn_buf: [256:0]u8 = undefined;
-                const btn = std.fmt.bufPrintZ(
+                const btn = std.mem.printSentinel(
                     &btn_buf,
                     "+ {s}##plug_{s}",
                     .{ e.display_name, e.name },
+                    0,
                 ) catch continue;
                 if (zgui.button(btn, .{})) {
                     addCustomNode(s, e.name) catch |err| nodeAddErr(err);
@@ -3314,7 +3316,7 @@ fn renderRawCallDialog(s: *FlowDocState) void {
     // user can type freely and we don't lose state on a missed click.
     // Buffer is `static`-equivalent via a `struct {}` namespace.
     const dlg = struct {
-        var text: [256:0]u8 = .{0} ** 256;
+        var text: [256:0]u8 = @splat(0);
     };
 
     if (zgui.beginPopupModal("##raw_call_dialog", .{ .flags = .{ .always_auto_resize = true } })) {
@@ -3504,7 +3506,7 @@ fn renderBindingsEditor(s: *FlowDocState, n: *flow_io.Node) void {
         zgui.setNextItemWidth(110);
         var name_buf: IdentBuf = undefined;
         seedBuf(&name_buf, b.name);
-        const name_id = std.fmt.bufPrintZ(&id_buf, "##bn{d}", .{i}) catch "##bn";
+        const name_id = std.mem.printSentinel(&id_buf, "##bn{d}", .{i}, 0) catch "##bn";
         if (zgui.inputText(name_id, .{ .buf = &name_buf })) {
             b.name = dupZ(a, &name_buf) catch b.name;
             s.is_dirty = true;
@@ -3513,7 +3515,7 @@ fn renderBindingsEditor(s: *FlowDocState, n: *flow_io.Node) void {
         zgui.setNextItemWidth(110);
         var val_buf: ValueBuf = undefined;
         seedBuf(&val_buf, b.value_text);
-        const val_id = std.fmt.bufPrintZ(&id_buf, "##bv{d}", .{i}) catch "##bv";
+        const val_id = std.mem.printSentinel(&id_buf, "##bv{d}", .{i}, 0) catch "##bv";
         if (zgui.inputText(val_id, .{ .buf = &val_buf })) {
             // Normalise so the bound literal is always valid JSON text;
             // see `renderParamsEditor` for the rationale.
@@ -3522,7 +3524,7 @@ fn renderBindingsEditor(s: *FlowDocState, n: *flow_io.Node) void {
             s.is_dirty = true;
         }
         zgui.sameLine(.{});
-        const x_id = std.fmt.bufPrintZ(&id_buf, "x##bx{d}", .{i}) catch "x";
+        const x_id = std.mem.printSentinel(&id_buf, "x##bx{d}", .{i}, 0) catch "x";
         if (zgui.smallButton(x_id)) remove_idx = i;
     }
     zgui.textDisabled("(param name / JSON literal — e.g. 25 or \"txt\")", .{});

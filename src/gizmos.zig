@@ -227,10 +227,13 @@ fn parseEntityBlock(arena: std.mem.Allocator, verbatim: []const u8) !ParsedEntit
         Shape: ShapeBlock,
     };
 
-    const source = try arena.dupeZ(u8, verbatim);
-    var diag: std.zon.parse.Diagnostics = .{};
-    defer diag.deinit(arena);
-    const parsed = std.zon.parse.fromSlice(Entity, arena, source, &diag, .{
+    const source = try arena.dupeSentinel(u8, verbatim, 0);
+    var diag: std.zon.parse.Diagnostics = undefined;
+    const parsed = std.zon.parse.fromSlice(Entity, .{
+        .gpa = arena,
+        .arena = arena,
+        .source = source,
+        .diagnostics = &diag,
         .ignore_unknown_fields = true,
     }) catch return error.UnsupportedEntityShape;
 

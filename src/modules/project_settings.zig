@@ -24,14 +24,14 @@ const scene_cap = 64;
 const version_cap = 32;
 
 pub const ProjectSettings = struct {
-    name: [name_cap:0]u8 = [_:0]u8{0} ** name_cap,
-    description: [description_cap:0]u8 = [_:0]u8{0} ** description_cap,
-    title: [title_cap:0]u8 = [_:0]u8{0} ** title_cap,
-    initial_scene: [scene_cap:0]u8 = [_:0]u8{0} ** scene_cap,
-    core_version: [version_cap:0]u8 = [_:0]u8{0} ** version_cap,
-    engine_version: [version_cap:0]u8 = [_:0]u8{0} ** version_cap,
-    gfx_version: [version_cap:0]u8 = [_:0]u8{0} ** version_cap,
-    assembler_version: [version_cap:0]u8 = [_:0]u8{0} ** version_cap,
+    name: [name_cap:0]u8 = @splat(0),
+    description: [description_cap:0]u8 = @splat(0),
+    title: [title_cap:0]u8 = @splat(0),
+    initial_scene: [scene_cap:0]u8 = @splat(0),
+    core_version: [version_cap:0]u8 = @splat(0),
+    engine_version: [version_cap:0]u8 = @splat(0),
+    gfx_version: [version_cap:0]u8 = @splat(0),
+    assembler_version: [version_cap:0]u8 = @splat(0),
 
     width: i32 = 800,
     height: i32 = 600,

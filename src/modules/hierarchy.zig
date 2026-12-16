@@ -209,9 +209,9 @@ fn entityLabel(buf: *[512:0]u8, idx: usize, entity: *const scene_io.Entity) ![:0
     const comment = std.mem.sliceTo(&entity.comment, 0);
     const hint = firstCommentLine(comment);
     if (hint.len == 0) {
-        return std.fmt.bufPrintZ(buf, "#{d} {s}", .{ idx, name });
+        return std.mem.printSentinel(buf, "#{d} {s}", .{ idx, name }, 0);
     }
-    return std.fmt.bufPrintZ(buf, "#{d} {s}  - {s}", .{ idx, name, hint });
+    return std.mem.printSentinel(buf, "#{d} {s}  - {s}", .{ idx, name, hint }, 0);
 }
 
 /// Filter predicate for one entity. Matches the typed prefab name
@@ -273,4 +273,3 @@ pub fn matchesFilter(haystack: []const u8, needle: []const u8) bool {
     }
     return false;
 }
-

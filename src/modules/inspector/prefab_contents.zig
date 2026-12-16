@@ -55,7 +55,7 @@ fn renderNode(name: []const u8, idx: *const prefab_index.Index, depth: u8, repea
     };
 
     var label_buf: [256:0]u8 = undefined;
-    const label = std.fmt.bufPrintZ(&label_buf, "{s}##{d}", .{ name, node_id }) catch return;
+    const label = std.mem.printSentinel(&label_buf, "{s}##{d}", .{ name, node_id }, 0) catch return;
     if (!zgui.treeNode(label)) return;
     defer zgui.treePop();
 
@@ -100,7 +100,7 @@ fn renderChildren(
     if (children.len == 0) return;
 
     var label_buf: [64:0]u8 = undefined;
-    const label = std.fmt.bufPrintZ(&label_buf, "children ({d})", .{children.len}) catch return;
+    const label = std.mem.printSentinel(&label_buf, "children ({d})", .{children.len}, 0) catch return;
     if (!zgui.treeNode(label)) return;
     defer zgui.treePop();
 
@@ -120,7 +120,7 @@ fn renderChildren(
             else
                 &[_]scene_io.ComponentExtra{};
             var inline_label_buf: [64:0]u8 = undefined;
-            const inline_label = std.fmt.bufPrintZ(&inline_label_buf, "child #{d}", .{i}) catch {
+            const inline_label = std.mem.printSentinel(&inline_label_buf, "child #{d}", .{i}, 0) catch {
                 i += 1;
                 continue;
             };
@@ -145,4 +145,3 @@ pub fn consecutivePrefabRunEnd(children: []const scene_io.Entity, start: usize, 
     }
     return end;
 }
-

@@ -335,7 +335,7 @@ pub const ProjectManager = struct {
         errdefer arena.deinit();
 
         const arena_alloc = arena.allocator();
-        var source = try arena_alloc.dupeZ(u8, raw);
+        var source = try arena_alloc.dupeSentinel(u8, raw, 0);
 
         // A backend the toolkit removed would fail the parse below with a
         // bare `error.ParseZon`. Open the project on the default backend
@@ -370,9 +370,12 @@ pub const ProjectManager = struct {
         // know — at the cost of dropping the unknown ones on Save.
         // Saving an externally-authored project is therefore unsafe;
         // the editor needs full pass-through before we lift that caveat.
-        var diag: std.zon.parse.Diagnostics = .{};
-        defer diag.deinit(arena_alloc);
-        const parsed = std.zon.parse.fromSliceAlloc(ProjectConfig, arena_alloc, source, &diag, .{
+        var diag: std.zon.parse.Diagnostics = undefined;
+        const parsed = std.zon.parse.fromSlice(ProjectConfig, .{
+            .gpa = arena_alloc,
+            .arena = arena_alloc,
+            .source = source,
+            .diagnostics = &diag,
             .ignore_unknown_fields = true,
         }) catch |err| {
             std.log.err("project.labelle parse failed at {s}: {s}", .{ file_path, @errorName(err) });
@@ -445,11 +448,11 @@ pub const ProjectManager = struct {
 /// sync with the field list in `renderProjectLabelle` above — these are
 /// the names of the fields we emit ourselves and must not duplicate.
 const managed_field_names = [_][]const u8{
-    "name",         "description",       "title",
-    "width",        "height",            "target_fps",
-    "backend",      "ecs",               "initial_scene",
-    "core_version", "engine_version",    "gfx_version",
-    "assembler_version",                 "resources",
+    "name",              "description",    "title",
+    "width",             "height",         "target_fps",
+    "backend",           "ecs",            "initial_scene",
+    "core_version",      "engine_version", "gfx_version",
+    "assembler_version", "resources",
 };
 
 fn isManaged(name: []const u8) bool {
@@ -628,8 +631,13 @@ fn findRemovedBackend(raw: []const u8) ?RemovedBackend {
 /// The span covers the whole field and its trailing comma.
 fn findRemovedBackendPackage(arena: std.mem.Allocator, raw: []const u8) !?RemovedBackend {
     const field = findTopLevelField(raw, "backend_package") orelse return null;
-    const value = try arena.dupeZ(u8, raw[field.value_start..field.value_end]);
-    const package = std.zon.parse.fromSliceAlloc(struct { name: []const u8 }, arena, value, null, .{
+    const value = try arena.dupeSentinel(u8, raw[field.value_start..field.value_end], 0);
+    var diag: std.zon.parse.Diagnostics = undefined;
+    const package = std.zon.parse.fromSlice(struct { name: []const u8 }, .{
+        .gpa = arena,
+        .arena = arena,
+        .source = value,
+        .diagnostics = &diag,
         .ignore_unknown_fields = true,
     }) catch return null;
     const name = removedBackendName(package.name) orelse return null;
@@ -674,7 +682,8 @@ fn renderProjectLabelle(
     if (cfg.resources.len > 0) {
         try buf.appendSlice(allocator, "    .resources = .{\n");
         for (cfg.resources) |r| {
-            try buf.print(allocator,
+            try buf.print(
+                allocator,
                 "        .{{ .name = \"{s}\", .json = \"{s}\", .texture = \"{s}\" }},\n",
                 .{ r.name, r.json, r.texture },
             );

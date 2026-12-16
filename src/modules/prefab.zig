@@ -255,7 +255,7 @@ fn renderInspector(s: *PrefabState, atlas_index: ?*const @import("../atlas.zig")
         for (s.loaded.children, 0..) |child, i| {
             var label_buf: [256:0]u8 = undefined;
             const label_text = if (child.prefab) |p| p else "(child)";
-            const label = std.fmt.bufPrintZ(&label_buf, "#{d} {s}", .{ i, label_text }) catch continue;
+            const label = std.mem.printSentinel(&label_buf, "#{d} {s}", .{ i, label_text }, 0) catch continue;
             if (zgui.selectable(label, .{})) s.selected_child_idx = i;
         }
     }

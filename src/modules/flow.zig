@@ -315,7 +315,7 @@ fn renderSidebar(s: *FlowState, app: *App) void {
             // Buttons act as the click-to-scroll mechanism. ImGui
             // labels need null termination — use a temp buffer.
             var label_buf: [192]u8 = undefined;
-            const label = std.fmt.bufPrintZ(&label_buf, "{s}  (L{d})", .{ node.label, node.source_line }) catch continue;
+            const label = std.mem.printSentinel(&label_buf, "{s}  (L{d})", .{ node.label, node.source_line }, 0) catch continue;
             if (zgui.button(label, .{ .w = -1 })) {
                 ne.setCurrentEditor(s.editor);
                 ne.selectNode(@intCast(eid), false);
