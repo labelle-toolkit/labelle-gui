@@ -205,9 +205,11 @@ pub fn main(proc_init: std.process.Init.Minimal) !void {
     // skipped if the project load failed, since the editor needs the
     // project's palette context to render the graph meaningfully.
     if (startup.project_dir) |dir| {
-        app.openProjectPath(dir) catch |err| {
+        if (app.openProjectPath(dir)) {
+            if (app.project_manager.current_project.?.load_notice) |notice| app.setStatus(notice);
+        } else |err| {
             std.log.err("--project: failed to load {s}: {}", .{ dir, err });
-        };
+        }
     }
     if (startup.open_flow) |flow_path| {
         app.openFlowDoc(flow_path) catch |err| {

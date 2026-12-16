@@ -986,7 +986,7 @@ pub const App = struct {
             self.setStatus("Error loading project!");
             return;
         };
-        self.setStatus("Project loaded!");
+        self.setStatus(self.project_manager.current_project.?.load_notice orelse "Project loaded!");
     }
 
     fn saveProject(self: *Self) void {

@@ -37,7 +37,7 @@ pub const ProjectSettings = struct {
     height: i32 = 600,
     target_fps: i32 = 60,
 
-    backend: project.Backend = .raylib,
+    backend: project.Backend = project.default_backend,
     ecs: project.EcsChoice = .zig_ecs,
 
     /// `ProjectManager.generation` value at the time these buffers

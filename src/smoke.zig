@@ -61,7 +61,7 @@ pub fn main(proc_init: std.process.Init.Minimal) !void {
     }
 
     // Verify the .labelle/<target>/ tree exists.
-    const expected = try std.fs.path.join(allocator, &.{ tmp, ".labelle", "raylib_desktop" });
+    const expected = try std.fs.path.join(allocator, &.{ tmp, ".labelle", "bgfx_desktop" });
     defer allocator.free(expected);
     var dir = std.Io.Dir.cwd().openDir(io, expected, .{}) catch |err| {
         std.log.err("expected target dir not found: {s} ({s})", .{ expected, @errorName(err) });
