@@ -47,7 +47,9 @@ pub const default_backend: Backend = .bgfx;
 /// Backends the toolkit removed (labelle-assembler#913). A `project.labelle`
 /// that still says `.backend = .<one of these>` is not a `Backend` any
 /// more, so a plain parse fails. `loadProject` opens it on
-/// `default_backend` instead, marks it dirty and sets `Project.load_notice`.
+/// `default_backend` instead, drops a top-level `.backend_package` named
+/// after a removed backend, marks the project dirty and sets
+/// `Project.load_notice`.
 pub const removed_backends = [_][]const u8{"raylib"};
 
 /// Mirrors `labelle-assembler`'s `config.EcsChoice`.
@@ -337,20 +339,26 @@ pub const ProjectManager = struct {
 
         // A backend the toolkit removed would fail the parse below with a
         // bare `error.ParseZon`. Open the project on the default backend
-        // instead and tell the user (labelle-gui#222).
-        var load_notice: ?[]const u8 = null;
+        // instead and tell the user (labelle-gui#222). Its `.backend_package`
+        // (unmodeled, so it would be saved back from `extras`) still points
+        // at the removed backend's package: drop it too.
+        var removed_name: ?[]const u8 = null;
         if (findRemovedBackend(source)) |removed| {
             source = try std.mem.concatWithSentinel(arena_alloc, u8, &.{
                 source[0..removed.start],
                 "." ++ @tagName(default_backend),
                 source[removed.end..],
             }, 0);
-            load_notice = try std.fmt.allocPrint(
-                arena_alloc,
-                "The {s} backend was removed. This project now uses {s}; save it to update project.labelle.",
-                .{ removed.name, @tagName(default_backend) },
-            );
-            std.log.warn("{s}: {s}", .{ file_path, load_notice.? });
+            removed_name = removed.name;
+        }
+        var dropped_package: ?[]const u8 = null;
+        if (try findRemovedBackendPackage(arena_alloc, source)) |package| {
+            source = try std.mem.concatWithSentinel(arena_alloc, u8, &.{
+                source[0..package.start],
+                source[package.end..],
+            }, 0);
+            dropped_package = package.name;
+            removed_name = removed_name orelse package.name;
         }
 
         // Real-world project.labelle files (e.g. ../flying-platform-labelle/)
@@ -370,6 +378,23 @@ pub const ProjectManager = struct {
             std.log.err("project.labelle parse failed at {s}: {s}", .{ file_path, @errorName(err) });
             return err;
         };
+
+        const load_notice: ?[]const u8 = if (removed_name) |name| blk: {
+            const notice = if (dropped_package) |package|
+                try std.fmt.allocPrint(
+                    arena_alloc,
+                    "The {s} backend was removed. This project now uses {s}, and its {s} backend_package was dropped; save it to update project.labelle.",
+                    .{ name, @tagName(parsed.backend), package },
+                )
+            else
+                try std.fmt.allocPrint(
+                    arena_alloc,
+                    "The {s} backend was removed. This project now uses {s}; save it to update project.labelle.",
+                    .{ name, @tagName(parsed.backend) },
+                );
+            std.log.warn("{s}: {s}", .{ file_path, notice });
+            break :blk notice;
+        } else null;
 
         // Capture text for any top-level field our ProjectConfig doesn't
         // model, so we can re-emit them on save without dropping data.
@@ -518,18 +543,22 @@ fn extractUnmodeledFields(arena: std.mem.Allocator, raw: []const u8) ![]const []
     return out.toOwnedSlice(arena);
 }
 
-const RemovedBackend = struct {
-    /// The removed backend's name, from `removed_backends`.
-    name: []const u8,
-    /// The span of the `.backend` value (`.raylib`) in the source.
+/// The source spans of one top-level field of a ZON document.
+const FieldSpan = struct {
+    /// The field's leading `.`.
     start: usize,
+    /// The value: from its first byte up to the next top-level `,` or the
+    /// closing `}`, so it can end in whitespace or a `//` comment.
+    value_start: usize,
+    value_end: usize,
+    /// Past the field's trailing `,` when it has one, else `value_end`.
     end: usize,
 };
 
-/// Find a top-level `.backend = .<name>` whose name is in
-/// `removed_backends`. Uses the same scanner as `extractUnmodeledFields`;
-/// any other shape returns null and is left to the ZON parser.
-fn findRemovedBackend(raw: []const u8) ?RemovedBackend {
+/// Find the first top-level field called `field`. Uses the same scanner as
+/// `extractUnmodeledFields`; any other shape returns null and is left to
+/// the ZON parser.
+fn findTopLevelField(raw: []const u8, field: []const u8) ?FieldSpan {
     var i: usize = 0;
     zon_scan.skipWsAndComments(raw, &i);
     if (i + 1 >= raw.len or raw[i] != '.' or raw[i + 1] != '{') return null;
@@ -538,6 +567,7 @@ fn findRemovedBackend(raw: []const u8) ?RemovedBackend {
     while (true) {
         zon_scan.skipWsAndComments(raw, &i);
         if (i >= raw.len or raw[i] != '.') return null;
+        const field_start = i;
         i += 1; // past '.'
         const name_start = i;
         while (i < raw.len and (std.ascii.isAlphanumeric(raw[i]) or raw[i] == '_')) i += 1;
@@ -550,21 +580,60 @@ fn findRemovedBackend(raw: []const u8) ?RemovedBackend {
         zon_scan.skipWsAndComments(raw, &i);
         const value_start = i;
         zon_scan.scanValue(raw, &i);
+        const value_end = i;
+        const has_comma = i < raw.len and raw[i] == ',';
+        if (has_comma) i += 1;
 
-        if (std.mem.eql(u8, name, "backend")) {
-            const value = std.mem.trimEnd(u8, raw[value_start..i], " \t\r\n");
-            if (value.len < 2 or value[0] != '.') return null;
-            for (removed_backends) |removed| {
-                if (std.mem.eql(u8, value[1..], removed)) {
-                    return .{ .name = removed, .start = value_start, .end = value_start + value.len };
-                }
-            }
-            return null;
+        if (std.mem.eql(u8, name, field)) {
+            return .{ .start = field_start, .value_start = value_start, .value_end = value_end, .end = i };
         }
-
-        zon_scan.skipWsAndComments(raw, &i);
-        if (i < raw.len and raw[i] == ',') i += 1 else return null;
+        if (!has_comma) return null;
     }
+}
+
+fn removedBackendName(name: []const u8) ?[]const u8 {
+    for (removed_backends) |removed| {
+        if (std.mem.eql(u8, name, removed)) return removed;
+    }
+    return null;
+}
+
+const RemovedBackend = struct {
+    /// The removed backend's name, from `removed_backends`.
+    name: []const u8,
+    /// The source span to replace or cut.
+    start: usize,
+    end: usize,
+};
+
+/// A top-level `.backend = .<name>` whose name is in `removed_backends`.
+/// The span covers the `.<name>` token only, so a comment after it stays
+/// where it is.
+fn findRemovedBackend(raw: []const u8) ?RemovedBackend {
+    const field = findTopLevelField(raw, "backend") orelse return null;
+    var i = field.value_start;
+    if (i >= field.value_end or raw[i] != '.') return null;
+    i += 1;
+    const tag_start = i;
+    while (i < field.value_end and (std.ascii.isAlphanumeric(raw[i]) or raw[i] == '_')) i += 1;
+    // Only whitespace and comments may follow the tag.
+    var rest = i;
+    zon_scan.skipWsAndComments(raw, &rest);
+    if (rest != field.value_end) return null;
+    const name = removedBackendName(raw[tag_start..i]) orelse return null;
+    return .{ .name = name, .start = field.value_start, .end = i };
+}
+
+/// A top-level `.backend_package` whose `.name` is in `removed_backends`.
+/// The span covers the whole field and its trailing comma.
+fn findRemovedBackendPackage(arena: std.mem.Allocator, raw: []const u8) !?RemovedBackend {
+    const field = findTopLevelField(raw, "backend_package") orelse return null;
+    const value = try arena.dupeZ(u8, raw[field.value_start..field.value_end]);
+    const package = std.zon.parse.fromSliceAlloc(struct { name: []const u8 }, arena, value, null, .{
+        .ignore_unknown_fields = true,
+    }) catch return null;
+    const name = removedBackendName(package.name) orelse return null;
+    return .{ .name = name, .start = field.start, .end = field.end };
 }
 
 fn skipWhitespace(raw: []const u8, i: *usize) void {

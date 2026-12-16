@@ -2825,6 +2825,79 @@ pub const ProjectFileTests = struct {
         try expect.toBeTrue(!pm2.current_project.?.is_dirty);
     }
 
+    // A raylib project usually also pins `.backend_package` to
+    // labelle-raylib. That field is unmodeled (kept in `extras`), so it
+    // must be dropped, or Save would keep pointing at the removed package.
+    test "loadProject drops a removed backend's backend_package" {
+        const allocator = std.testing.allocator;
+        const temp_dir = try createTempDir(allocator);
+        defer deleteTempDir(allocator, temp_dir);
+
+        const labelle_path = try std.fs.path.join(allocator, &.{ temp_dir, "project.labelle" });
+        defer allocator.free(labelle_path);
+
+        const legacy =
+            \\.{
+            \\    .name = "legacy_raylib",
+            \\    .backend = .raylib,
+            \\    .backend_package = .{ .name = "raylib", .repo = "github.com/labelle-toolkit/labelle-raylib", .version = "0.4.2" },
+            \\    .states = .{ "loading", "playing" },
+            \\}
+            \\
+        ;
+        std.Io.Dir.cwd().writeFile(io_global.io(), .{
+            .sub_path = labelle_path,
+            .data = legacy,
+        }) catch unreachable;
+
+        {
+            var pm = project.ProjectManager.init(allocator);
+            defer pm.deinit();
+            try pm.loadProject(temp_dir);
+
+            const proj = pm.current_project.?;
+            try expect.equal(proj.config.backend, .bgfx);
+            try expect.toBeTrue(proj.is_dirty);
+            const notice = proj.load_notice orelse return error.TestExpectedNotice;
+            try expect.toBeTrue(std.mem.indexOf(u8, notice, "backend_package was dropped") != null);
+            try pm.saveProject(temp_dir);
+        }
+
+        const content = try std.Io.Dir.cwd().readFileAlloc(io_global.io(), labelle_path, allocator, .limited(1024 * 1024));
+        defer allocator.free(content);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "    .backend = .bgfx,") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "backend_package") == null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "labelle-raylib") == null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, ".states = .{ \"loading\", \"playing\" }") != null);
+    }
+
+    // A comment after the removed tag (the comma on the next line, or no
+    // comma on the last field) must not hide it from the migration.
+    test "loadProject migrates a removed backend followed by a comment" {
+        const allocator = std.testing.allocator;
+        const temp_dir = try createTempDir(allocator);
+        defer deleteTempDir(allocator, temp_dir);
+
+        const labelle_path = try std.fs.path.join(allocator, &.{ temp_dir, "project.labelle" });
+        defer allocator.free(labelle_path);
+
+        for ([_][]const u8{
+            ".{\n    .name = \"x\",\n    .backend = .raylib // legacy\n    ,\n    .ecs = .zig_ecs,\n}\n",
+            ".{\n    .name = \"x\",\n    .backend = .raylib // legacy renderer\n}\n",
+        }) |legacy| {
+            std.Io.Dir.cwd().writeFile(io_global.io(), .{
+                .sub_path = labelle_path,
+                .data = legacy,
+            }) catch unreachable;
+
+            var pm = project.ProjectManager.init(allocator);
+            defer pm.deinit();
+            try pm.loadProject(temp_dir);
+            try expect.equal(pm.current_project.?.config.backend, .bgfx);
+            try expect.toBeTrue(pm.current_project.?.load_notice != null);
+        }
+    }
+
     test "loadProject still refuses an unknown backend" {
         const allocator = std.testing.allocator;
         const temp_dir = try createTempDir(allocator);
