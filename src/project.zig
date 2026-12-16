@@ -633,15 +633,53 @@ fn findRemovedBackendPackage(arena: std.mem.Allocator, raw: []const u8) !?Remove
     const field = findTopLevelField(raw, "backend_package") orelse return null;
     const value = try arena.dupeSentinel(u8, raw[field.value_start..field.value_end], 0);
     var diag: std.zon.parse.Diagnostics = undefined;
-    const package = std.zon.parse.fromSlice(struct { name: []const u8 }, .{
+    const package = std.zon.parse.fromSlice(struct { repo: []const u8 = "" }, .{
         .gpa = arena,
         .arena = arena,
         .source = value,
         .diagnostics = &diag,
         .ignore_unknown_fields = true,
     }) catch return null;
-    const name = removedBackendName(package.name) orelse return null;
+    const name = removedBackendFromRepo(package.repo) orelse return null;
     return .{ .name = name, .start = field.start, .end = field.end };
+}
+
+/// The removed backend a `.backend_package` `.repo` points at (labelle-gui
+/// #226): its last path segment is `labelle-<name>` for a removed `<name>`.
+/// The package's `.name` is not looked at: a third-party override may be
+/// called `raylib`, and a pin to `labelle-raylib` may have any name.
+///
+/// A step-for-step port of labelle-assembler's `removed_backends.lookupRepo`
+/// (after assembler#991, which closed #949), so both refuse exactly the same
+/// spellings: `config.normalizeRemote` drops a `git+` prefix, a scheme, a
+/// `?ref=`/`#sha` suffix, trailing slashes and a `.git` suffix (a `local:`
+/// path is left verbatim); then trailing `/` or `\` and a `.git` suffix in
+/// any case are trimmed, and the last segment (after `/`, `\` or `:`) is
+/// matched case-insensitively. Any owner matches.
+pub fn removedBackendFromRepo(repo: []const u8) ?[]const u8 {
+    var r = repo;
+    if (!std.mem.startsWith(u8, r, "local:")) {
+        if (std.ascii.startsWithIgnoreCase(r, "git+")) r = r["git+".len..];
+        inline for (.{ "https://", "http://", "git://", "ssh://" }) |scheme| {
+            if (std.ascii.startsWithIgnoreCase(r, scheme)) {
+                r = r[scheme.len..];
+                break;
+            }
+        }
+        if (std.mem.indexOfAny(u8, r, "?#")) |i| r = r[0..i];
+        while (r.len > 0 and r[r.len - 1] == '/') r = r[0 .. r.len - 1];
+        if (std.mem.endsWith(u8, r, ".git")) r = r[0 .. r.len - ".git".len];
+    }
+    while (r.len > 0 and (r[r.len - 1] == '/' or r[r.len - 1] == '\\')) r = r[0 .. r.len - 1];
+    if (std.ascii.endsWithIgnoreCase(r, ".git")) r = r[0 .. r.len - ".git".len];
+    const last = r[(if (std.mem.lastIndexOfAny(u8, r, "/\\:")) |j| j + 1 else 0)..];
+    const prefix = "labelle-";
+    if (!std.ascii.startsWithIgnoreCase(last, prefix)) return null;
+    const name = last[prefix.len..];
+    for (removed_backends) |removed| {
+        if (std.ascii.eqlIgnoreCase(removed, name)) return removed;
+    }
+    return null;
 }
 
 fn skipWhitespace(raw: []const u8, i: *usize) void {

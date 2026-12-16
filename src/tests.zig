@@ -2944,6 +2944,87 @@ pub const ProjectFileTests = struct {
         try expect.toBeTrue(std.mem.indexOf(u8, content, "labelle-sokol") == null);
     }
 
+    test "removedBackendFromRepo matches the repo's last segment, normalised (#226)" {
+        const t = std.testing;
+        try t.expectEqualStrings("raylib", project.removedBackendFromRepo("github.com/labelle-toolkit/labelle-raylib").?);
+        try t.expectEqualStrings("raylib", project.removedBackendFromRepo("https://github.com/labelle-toolkit/labelle-raylib.git").?);
+        try t.expectEqualStrings("sokol", project.removedBackendFromRepo("git+https://github.com/labelle-toolkit/labelle-sokol?ref=main").?);
+        try t.expectEqualStrings("sokol", project.removedBackendFromRepo("GITHUB.COM/Labelle-Toolkit/Labelle-Sokol/").?);
+        try t.expectEqualStrings("raylib", project.removedBackendFromRepo("github.com/someone/labelle-raylib").?);
+        try t.expect(project.removedBackendFromRepo("github.com/me/raylib") == null);
+        try t.expect(project.removedBackendFromRepo("github.com/me/my-backend") == null);
+        try t.expect(project.removedBackendFromRepo("github.com/labelle-toolkit/labelle-bgfx") == null);
+        try t.expect(project.removedBackendFromRepo("github.com/me/labelle-raylib-fork") == null);
+        try t.expect(project.removedBackendFromRepo("") == null);
+        // A `#sha` revision suffix, as labelle-assembler#991 drops it.
+        try t.expectEqualStrings("raylib", project.removedBackendFromRepo("github.com/labelle-toolkit/labelle-raylib#deadbeef").?);
+        try t.expectEqualStrings("sokol", project.removedBackendFromRepo("https://github.com/labelle-toolkit/labelle-sokol.git#v0.3.0").?);
+        // A `local:` checkout, backslash-separated with a trailing one.
+        try t.expectEqualStrings("sokol", project.removedBackendFromRepo("local:C:\\src\\Labelle-Sokol\\").?);
+        // A `local:` path keeps its `?`/`#`, as the assembler's does.
+        try t.expect(project.removedBackendFromRepo("local:/src/labelle-raylib#x") == null);
+    }
+
+    test "loadProject keeps a third-party backend_package named like a removed backend (#226)" {
+        const allocator = std.testing.allocator;
+        const temp_dir = try createTempDir(allocator);
+        defer deleteTempDir(allocator, temp_dir);
+        const labelle_path = try std.fs.path.join(allocator, &.{ temp_dir, "project.labelle" });
+        defer allocator.free(labelle_path);
+        const source =
+            \\.{
+            \\    .name = "pkg_case",
+            \\    .backend = .bgfx,
+            \\    .backend_package = .{ .name = "raylib", .repo = "github.com/someone/my-backend", .version = "1.0.0" },
+            \\    .ecs = .zig_ecs,
+            \\}
+            \\
+        ;
+        std.Io.Dir.cwd().writeFile(io_global.io(), .{ .sub_path = labelle_path, .data = source }) catch unreachable;
+        {
+            var pm = project.ProjectManager.init(allocator);
+            defer pm.deinit();
+            try pm.loadProject(temp_dir);
+            const proj = pm.current_project.?;
+            try expect.toBeTrue(proj.load_notice == null);
+            try pm.saveProject(temp_dir);
+        }
+        const content = try std.Io.Dir.cwd().readFileAlloc(io_global.io(), labelle_path, allocator, .limited(1024 * 1024));
+        defer allocator.free(content);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "github.com/someone/my-backend") != null);
+    }
+
+    test "loadProject drops a backend_package pinned to labelle-raylib under another name (#226)" {
+        const allocator = std.testing.allocator;
+        const temp_dir = try createTempDir(allocator);
+        defer deleteTempDir(allocator, temp_dir);
+        const labelle_path = try std.fs.path.join(allocator, &.{ temp_dir, "project.labelle" });
+        defer allocator.free(labelle_path);
+        const source =
+            \\.{
+            \\    .name = "pkg_case",
+            \\    .backend = .bgfx,
+            \\    .backend_package = .{ .name = "renderer", .repo = "https://github.com/labelle-toolkit/Labelle-Raylib.git", .version = "0.4.2" },
+            \\    .ecs = .zig_ecs,
+            \\}
+            \\
+        ;
+        std.Io.Dir.cwd().writeFile(io_global.io(), .{ .sub_path = labelle_path, .data = source }) catch unreachable;
+        {
+            var pm = project.ProjectManager.init(allocator);
+            defer pm.deinit();
+            try pm.loadProject(temp_dir);
+            const proj = pm.current_project.?;
+            try expect.equal(proj.config.backend, .bgfx);
+            const notice = proj.load_notice orelse return error.TestExpectedNotice;
+            try expect.toBeTrue(std.mem.indexOf(u8, notice, "backend_package was dropped") != null);
+            try pm.saveProject(temp_dir);
+        }
+        const content = try std.Io.Dir.cwd().readFileAlloc(io_global.io(), labelle_path, allocator, .limited(1024 * 1024));
+        defer allocator.free(content);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "backend_package") == null);
+    }
+
     test "loadProject still refuses an unknown backend" {
         const allocator = std.testing.allocator;
         const temp_dir = try createTempDir(allocator);
