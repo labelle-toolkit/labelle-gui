@@ -51,17 +51,31 @@ const IdentBuf = [ident_buf_len:0]u8;
 const value_buf_len: usize = 256;
 const ValueBuf = [value_buf_len:0]u8;
 
+/// Whether a recorded pin carries data (a `flow_io.Edge` endpoint) or
+/// execution flow (a `flow_io.ExecEdge` endpoint). Authoring keeps the
+/// two namespaces disjoint: a data drag only resolves to data pins, an
+/// exec drag only to exec pins, and a mixed drag (exec→data or vice
+/// versa) is rejected. Without this flag `handleLinkCreate` couldn't
+/// tell a control edge from a wire when both endpoints live in the one
+/// `s.pins` registry (issue #196).
+const PinKind = enum { data, exec };
+
 /// One rendered pin on the canvas. The node editor only knows pins by
 /// their opaque `u64` id; `pinId` is a one-way hash, so to map an
-/// accepted/deleted link back to a `flow_io.Edge` we record every pin
-/// we draw this frame and look the endpoint ids up here.
+/// accepted/deleted link back to a `flow_io.Edge` (or `ExecEdge`) we
+/// record every pin we draw this frame and look the endpoint ids up
+/// here.
 const PinEntry = struct {
-    /// Editor pin id — what `pinId(...)` produced for this pin.
+    /// Editor pin id — what `pinId(...)` / `execPinId(...)` produced.
     id: u64,
     node_id: u32,
     /// Pin name. Borrowed from `doc` — only valid for the current frame.
+    /// For an exec-IN anchor (a bare node target with no `to_pin`) this
+    /// is the empty string.
     name: []const u8,
     dir: PinDir,
+    /// Data vs exec namespace — gates cross-wiring (issue #196).
+    kind: PinKind = .data,
 };
 
 /// One cached resolution of a `Subflow` node's referenced flow (issue
@@ -539,11 +553,16 @@ fn renderCanvas(s: *FlowDocState, allocator: std.mem.Allocator) void {
         for (s.doc.nodes) |n| {
             ne.setNodePosition(@intCast(n.id), n.pos);
         }
-        s.needs_layout = false;
+        // NB: `needs_layout` is *not* cleared here. Comment frames seed
+        // their persisted `x`/`y` off the same flag inside `renderComments`
+        // (called further down), so clearing it before that runs would let
+        // the editor's default position be read back and stomp the stored
+        // geometry on the seeding frame (labelle-gui#188). The flag is
+        // cleared *after* `renderComments`.
         // Defer the viewport fit to the next frame — `navigateToContent`
         // needs node *sizes*, which the editor only learns once
         // `beginNode`/`endNode` have run.
-        if (s.doc.nodes.len > 0) s.needs_fit_to_content = true;
+        if (s.doc.nodes.len > 0 or s.doc.comments.len > 0) s.needs_fit_to_content = true;
     } else if (s.needs_fit_to_content) {
         ne.navigateToContent(0.0);
         s.needs_fit_to_content = false;
@@ -576,6 +595,19 @@ fn renderCanvas(s: *FlowDocState, allocator: std.mem.Allocator) void {
     // trigger); see `renderNodeBody`. Synthetic exec arrows are emitted
     // below the data-edge loop based on the topo order of the command
     // spine (RFC §6 deferral, issue #172).
+    // Comment / group frames (labelle-gui#188) — emitted *before* the
+    // nodes so the editor draws them behind. Purely cosmetic; ignored by
+    // codegen. Seeds comment positions off `needs_layout`, so it must run
+    // while the flag is still set.
+    renderComments(s);
+
+    // The layout/seed handoff is complete for *both* nodes and comment
+    // frames; from the next frame the editor owns positions and we only
+    // read them back. Clearing here (not right after the node seed above)
+    // is what lets `renderComments` apply persisted comment geometry on the
+    // seeding frame instead of the editor's default (labelle-gui#188).
+    s.needs_layout = false;
+
     for (s.doc.nodes) |n| {
         const visual = nodeVisual(n);
         ne.pushStyleVar1f(.node_rounding, visual.rounding);
@@ -610,6 +642,14 @@ fn renderCanvas(s: *FlowDocState, allocator: std.mem.Allocator) void {
     // a graceful reject).
     renderExecEdges(s, allocator);
 
+    // Explicit control-flow arrows (issues #193, #194). The on-disk
+    // `exec_edges` block wires a `Branch`'s `then`/`else` or a loop's
+    // `body` to the entered node. Drawn after the derived spine so a
+    // target node that is an explicit exec-edge destination shows the
+    // real branch/loop arrow instead of (or in addition to) the linear
+    // derived arrow `renderExecEdges` would otherwise imply.
+    renderExplicitExecEdges(s);
+
     // Edge authoring (issue #158) — turn a pin drag into a new
     // `flow_io.Edge`, re-route an existing edge's endpoint, or a delete
     // gesture into an edge removal. All gestures are inspected *after*
@@ -642,6 +682,15 @@ fn renderExecEdges(s: *FlowDocState, allocator: std.mem.Allocator) void {
     while (i < order.len) : (i += 1) {
         const from = order[i - 1];
         const to = order[i];
+        // Reconcile with explicit control flow (issues #193, #194): a
+        // node that is the *target* of an `exec_edge` is entered by a
+        // branch/loop arrow, not by the linear command spine — drawing a
+        // derived arrow into it from its topo predecessor would
+        // double/contradict the control flow. Suppress it; the explicit
+        // arrow is drawn by `renderExplicitExecEdges`. (Branch/loop nodes
+        // themselves are `.other`, already off the command spine, so
+        // their outgoing flow never appears here.)
+        if (isExplicitExecTarget(s.doc.exec_edges, to)) continue;
         const from_pin = execPinId(from, .output);
         const to_pin = execPinId(to, .input);
         _ = ne.link(
@@ -652,6 +701,289 @@ fn renderExecEdges(s: *FlowDocState, allocator: std.mem.Allocator) void {
             2.5,
         );
         s.exec_links_last_frame += 1;
+    }
+}
+
+/// Whether `node_id` is the target of any on-disk `exec_edge` — i.e.
+/// it is entered by a `Branch`/`ForRange`/`While` control arrow rather
+/// than by the linear command spine. Used to suppress a contradictory
+/// derived arrow into it (issues #193, #194).
+pub fn isExplicitExecTarget(exec_edges: []const flow_io.ExecEdge, node_id: u32) bool {
+    for (exec_edges) |x| {
+        if (x.to_node == node_id) return true;
+    }
+    return false;
+}
+
+/// The valid exec OUTPUT pin names for a control node, given its
+/// `type_name`. A `Branch` forks `then`/`else`; the loops (`ForRange`,
+/// `While`) enter their `body`. `Switch` (flow-codegen#22) is matched
+/// loosely — its arm pins are `case<N>` / `default`, which a static
+/// list can't enumerate, so the names are validated by prefix in
+/// `execPinValidFor`. A non-control node returns an empty slice.
+///
+/// Kept in lockstep with the pins `renderExecOutPin` actually draws so
+/// the editor never records a source pin the validator would reject.
+fn controlExecPinNames(type_name: []const u8) []const []const u8 {
+    if (std.mem.eql(u8, type_name, "Branch")) return &.{ "then", "else" };
+    if (std.mem.eql(u8, type_name, "ForRange")) return &.{"body"};
+    if (std.mem.eql(u8, type_name, "While")) return &.{"body"};
+    // Time-control command nodes (flow-codegen#47, #48). Each has a single
+    // `body` exec output — the codegen contract — that wires to the guarded
+    // step (`Delay`'s `body` must reach a `Subflow`, enforced by codegen).
+    if (std.mem.eql(u8, type_name, "Once")) return &.{"body"};
+    if (std.mem.eql(u8, type_name, "Cooldown")) return &.{"body"};
+    if (std.mem.eql(u8, type_name, "Delay")) return &.{"body"};
+    return &.{};
+}
+
+/// Upper bound on the number of `case<N>` exec outputs a `Switch` will
+/// render, so a hand-edited file with an absurd case index can't ask the
+/// editor to draw thousands of pins.
+const max_case_outputs: u32 = 64;
+
+/// Static `case0`..`case<max_case_outputs-1>` pin-name literals. Built at
+/// comptime so each rendered/recorded `case<N>` pin name is a 'static
+/// slice that outlives the frame — `recordExecOutPin` borrows the name
+/// into the pin registry, so a per-frame formatted string would dangle
+/// (mirrors the `arg_pin_names` static table the Call node uses).
+const case_pin_names: [max_case_outputs][]const u8 = blk: {
+    @setEvalBranchQuota(max_case_outputs * 2000);
+    var names: [max_case_outputs][]const u8 = undefined;
+    for (0..max_case_outputs) |i| {
+        names[i] = std.fmt.comptimePrint("case{d}", .{i});
+    }
+    break :blk names;
+};
+
+/// Parse a `case<N>` exec-pin name to its index `N`, or null if `pin`
+/// isn't a well-formed `case<N>` name (`default`, `then`, garbage). The
+/// digit run must be non-empty and all-decimal — matching the shape
+/// `execPinValidFor` accepts. Overflow (an absurdly long digit run)
+/// yields null rather than wrapping.
+pub fn caseIndexOf(pin: []const u8) ?u32 {
+    if (!std.mem.startsWith(u8, pin, "case")) return null;
+    const digits = pin[4..];
+    if (digits.len == 0) return null;
+    return std.fmt.parseInt(u32, digits, 10) catch null;
+}
+
+/// How many `case<N>` exec outputs a `Switch` node should render, given
+/// the document's exec edges. A Switch's cases are dynamic, so we can't
+/// statically enumerate them; instead we derive the count from which
+/// `case<N>` arms are already wired *from this node*, then add one spare
+/// slot so a fresh (or just-extended) Switch is always wireable.
+///
+/// Rule: count = (highest wired `case<N>` index + 1) + 1 spare. The
+/// rendered case pins are then `case0` .. `case<count-1>`, plus a
+/// `default` the caller always draws. Consequences:
+///   - No exec edges → count 1 → renders `case0` (the spare) + default,
+///     so a brand-new Switch is immediately wireable.
+///   - `case0` + `case2` wired (sparse) → highest is 2 → count 4 →
+///     renders `case0`,`case1`,`case2` (filling the gap) + `case3`
+///     (spare) + default.
+/// Bounded by `max_case_outputs` so a hand-edited file with an absurd
+/// index can't ask the editor to draw thousands of pins.
+pub fn switchCaseOutputCount(node_id: u32, exec_edges: []const flow_io.ExecEdge) u32 {
+    var highest: ?u32 = null;
+    for (exec_edges) |x| {
+        if (x.from_node != node_id) continue;
+        const idx = caseIndexOf(x.from_pin) orelse continue;
+        if (highest == null or idx > highest.?) highest = idx;
+    }
+    // Saturating adds: a hand-edited `case<N>` pin can parse to a huge
+    // index (execPinValidFor accepts any `case<digits>`), and an
+    // unchecked `+ 1` would panic in safe builds before the clamp runs
+    // (bugbot). `+|` saturates at u32 max, then `@min` clamps to the cap.
+    const wired_span: u32 = if (highest) |h| h +| 1 else 0;
+    const count = wired_span +| 1; // + one spare empty case slot
+    return @min(count, max_case_outputs);
+}
+
+/// Upper bound on the number of `arg<N>` data inputs a variadic reporter
+/// (`Concat` / `Format`, flow-codegen#26) will render, so a hand-edited
+/// file with an absurd arg index can't ask the editor to draw thousands
+/// of pins.
+const max_arg_inputs: u32 = 64;
+
+/// Static `arg0`..`arg<max_arg_inputs-1>` pin-name literals. Built at
+/// comptime so each rendered/recorded `arg<N>` pin name is a 'static
+/// slice that outlives the frame — `recordPin` borrows the name into the
+/// pin registry, so a per-frame formatted string would dangle (mirrors
+/// the `case_pin_names` table the Switch node uses, and the inline
+/// `arg0..arg15` table the CustomNode renderer uses).
+const var_arg_pin_names: [max_arg_inputs][]const u8 = blk: {
+    @setEvalBranchQuota(max_arg_inputs * 2000);
+    var names: [max_arg_inputs][]const u8 = undefined;
+    for (0..max_arg_inputs) |i| {
+        names[i] = std.fmt.comptimePrint("arg{d}", .{i});
+    }
+    break :blk names;
+};
+
+/// Parse an `arg<N>` data-pin name to its index `N`, or null if `pin`
+/// isn't a well-formed `arg<N>` name. The digit run must be non-empty
+/// and all-decimal; overflow yields null rather than wrapping. Mirrors
+/// `caseIndexOf`'s shape for the variadic reporters.
+pub fn argIndexOf(pin: []const u8) ?u32 {
+    if (!std.mem.startsWith(u8, pin, "arg")) return null;
+    const digits = pin[3..];
+    if (digits.len == 0) return null;
+    // Digits-only — `parseInt` would otherwise accept a leading `+`
+    // (`arg+1` → 1). Matches `caseIndexOf`/codegen's `isCaseExecPin`
+    // strictness (gemini #207).
+    for (digits) |c| {
+        if (!std.ascii.isDigit(c)) return null;
+    }
+    return std.fmt.parseInt(u32, digits, 10) catch null;
+}
+
+/// How many `arg<N>` data inputs a variadic reporter (`Concat` /
+/// `Format`, flow-codegen#26) should render, given the document's data
+/// edges. The arg count is dynamic — codegen joins however many are
+/// wired — so we can't statically enumerate them; instead we derive the
+/// count from which `arg<N>` pins already have an incoming data edge
+/// *into this node*, then add one spare slot so a fresh (or
+/// just-extended) node is always wireable.
+///
+/// Rule: count = (highest wired `arg<N>` index + 1) + 1 spare. The
+/// rendered arg pins are then `arg0` .. `arg<count-1>`. Consequences:
+///   - No data edges → count 1 → renders `arg0` (the spare), so a
+///     brand-new `Concat`/`Format` is immediately wireable.
+///   - `arg0` + `arg2` wired (sparse) → highest is 2 → count 4 →
+///     renders `arg0`,`arg1`,`arg2` (filling the gap) + `arg3` (spare).
+/// Bounded by `max_arg_inputs` so a hand-edited file with an absurd
+/// index can't ask the editor to draw thousands of pins.
+pub fn varArgInputCount(node_id: u32, edges: []const flow_io.Edge) u32 {
+    var highest: ?u32 = null;
+    for (edges) |e| {
+        if (e.to_node != node_id) continue;
+        const idx = argIndexOf(e.to_pin) orelse continue;
+        highest = if (highest) |h| @max(h, idx) else idx;
+    }
+    // Saturating adds mirror `switchCaseOutputCount`: a hand-edited
+    // `arg<N>` pin can parse to a huge index, and an unchecked `+ 1`
+    // would panic in safe builds before the clamp runs.
+    const wired_span: u32 = if (highest) |h| h +| 1 else 0;
+    const count = wired_span +| 1; // + one spare empty arg slot
+    return @min(count, max_arg_inputs);
+}
+
+/// Whether `pin` is a legal exec-output pin name on a node of
+/// `type_name`. Branch/loop pins are matched against
+/// `controlExecPinNames`; `Switch` arm pins (`case<N>` / `default`)
+/// are matched by shape so the editor can author a control edge from a
+/// switch arm whose index it doesn't statically know
+/// (flow-codegen#22).
+fn execPinValidFor(type_name: []const u8, pin: []const u8) bool {
+    for (controlExecPinNames(type_name)) |name| {
+        if (std.mem.eql(u8, name, pin)) return true;
+    }
+    if (std.mem.eql(u8, type_name, "Switch")) {
+        if (std.mem.eql(u8, pin, "default")) return true;
+        if (std.mem.startsWith(u8, pin, "case") and pin.len > 4) {
+            for (pin[4..]) |c| if (!std.ascii.isDigit(c)) return false;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether a node is a *control* node — the only legal SOURCE of an
+/// `ExecEdge` (a `Branch`, `ForRange`, `While`, or `Switch`). These are
+/// all `.other`-kind nodes distinguished by `type_name`. Mirrors the
+/// set flow-codegen's `validate` recognises as exec-edge sources.
+fn isControlNode(n: flow_io.Node) bool {
+    if (n.kind != .other) return false;
+    return controlExecPinNames(n.type_name).len > 0 or
+        std.mem.eql(u8, n.type_name, "Switch");
+}
+
+/// Why a proposed `ExecEdge` is illegal — surfaced so `handleExecLink`
+/// can reject the drag with the right visual feedback and a log line.
+const ExecEdgeError = error{
+    /// The source node isn't a `Branch`/`ForRange`/`While`/`Switch`, or
+    /// the named exec pin doesn't exist on it.
+    NotAControlSource,
+    /// The target is already the exec-target of another edge —
+    /// flow-codegen enforces at-most-one exec parent per node, so a
+    /// second would lower to a `MalformedFlow`.
+    DuplicateExecParent,
+    /// Source and target are the same node.
+    SelfLoop,
+    /// This exact (source pin → target) edge already exists.
+    DuplicateEdge,
+    /// Neither endpoint resolves to a node in the document.
+    UnknownNode,
+};
+
+/// Pure validation of a candidate `ExecEdge` against the document —
+/// the rules flow-codegen's `validate` enforces, applied at author
+/// time so the editor never writes a flow codegen would reject as
+/// `MalformedFlow` (issue #196). Takes the raw `nodes` + `exec_edges`
+/// slices (not `FlowDocState`) so it is trivially unit-testable.
+///
+///   (a) the source must be a control node (`Branch`/`ForRange`/
+///       `While`/`Switch`) carrying a valid exec pin `from_pin`,
+///   (b) no self-loop (`from_node` != `to_node`),
+///   (c) at-most-one exec parent: `to_node` must not already be the
+///       target of another exec edge,
+///   (d) no duplicate of an identical existing exec edge.
+///
+/// Returns void on a legal edge; an `ExecEdgeError` otherwise.
+pub fn validateExecEdge(
+    nodes: []const flow_io.Node,
+    exec_edges: []const flow_io.ExecEdge,
+    from_node: u32,
+    from_pin: []const u8,
+    to_node: u32,
+) ExecEdgeError!void {
+    // (b) self-loop.
+    if (from_node == to_node) return error.SelfLoop;
+
+    // (a) source must be a control node with this exec pin, and the
+    // target must exist.
+    var src: ?flow_io.Node = null;
+    var dst_found = false;
+    for (nodes) |n| {
+        if (n.id == from_node) src = n;
+        if (n.id == to_node) dst_found = true;
+    }
+    const s = src orelse return error.UnknownNode;
+    if (!dst_found) return error.UnknownNode;
+    if (!isControlNode(s)) return error.NotAControlSource;
+    if (!execPinValidFor(s.type_name, from_pin)) return error.NotAControlSource;
+
+    for (exec_edges) |x| {
+        // (d) exact duplicate.
+        if (x.from_node == from_node and
+            x.to_node == to_node and
+            std.mem.eql(u8, x.from_pin, from_pin)) return error.DuplicateEdge;
+        // (c) at-most-one exec parent.
+        if (x.to_node == to_node) return error.DuplicateExecParent;
+    }
+}
+
+/// Draw the on-disk `exec_edges` as control arrows (issues #193, #194):
+/// for each edge, a link from the source node's named exec-output pin
+/// (`then`/`else`/`body`, drawn by `renderExecOutPin`) to the TARGET
+/// node's exec-in anchor. Visually distinct from the cyan data edges:
+/// a thick warm-amber arrow (versus the white derived spine and the
+/// cyan data links) so control branches read at a glance. Like the
+/// derived arrows these are read-only — the link ids don't match any
+/// `doc.edges[i]`, so a delete/re-route gesture bottoms out in
+/// "unknown id" and is gracefully rejected.
+fn renderExplicitExecEdges(s: *FlowDocState) void {
+    for (s.doc.exec_edges) |x| {
+        const from_pin = pinId(x.from_node, x.from_pin, .output);
+        const to_pin = execPinId(x.to_node, .input);
+        _ = ne.link(
+            explicitExecLinkId(x.from_node, x.from_pin, x.to_node),
+            from_pin,
+            to_pin,
+            .{ 1.0, 0.65, 0.2, 1.0 },
+            3.0,
+        );
     }
 }
 
@@ -778,6 +1110,29 @@ fn execPinId(node_id: u32, dir: PinDir) u64 {
     return if (dir == .output) base | (@as(u64, 1) << 62) else base;
 }
 
+/// Draw a *named* exec OUTPUT pin (`then` / `else` on a `Branch`,
+/// `body` on a `ForRange` / `While`) — the source side of an on-disk
+/// `exec_edge` (issues #193, #194). Distinct from `execPinId`'s
+/// top/bottom command anchors: a named exec output sits inline in the
+/// node body next to its label, so its id is `pinId(node, name,
+/// .output)` (the loop/branch nodes carry no *data* output pin with
+/// these names, so there's no clash — `ForRange.index` is the one data
+/// output and is named differently).
+///
+/// Recorded into `s.pins` as an `.exec` output pin (issue #196) so a
+/// drag *from* it is accepted as the source of a new `ExecEdge`. The
+/// `.exec` tag keeps it from cross-wiring into a data input — only an
+/// exec-IN anchor is a legal drop target. (Before #196 these were
+/// deliberately unrecorded and thus read-only; the DERIVED #172
+/// arrows remain read-only because they use `execPinId` anchors that
+/// are *not* recorded as a drag source.)
+fn renderExecOutPin(s: *FlowDocState, node_id: u32, name: []const u8) void {
+    ne.beginPin(pinId(node_id, name, .output), .output);
+    zgui.text("{s} ▸", .{name});
+    ne.endPin();
+    recordExecOutPin(s, node_id, name);
+}
+
 /// Synthetic link id for a derived exec arrow from `from_node`'s
 /// exec-out to `to_node`'s exec-in. Lives in the link namespace
 /// (bit 63 = 1) like `linkId`, hashed off the two endpoints so the
@@ -798,6 +1153,22 @@ fn execLinkId(from_node: u32, to_node: u32) u64 {
     return (h.final() & 0x7FFF_FFFF_FFFF_FFFF) | (@as(u64, 1) << 63);
 }
 
+/// Synthetic link id for an *explicit* exec arrow from a named exec
+/// output pin (`then`/`else`/`body`) to its target node's exec-in
+/// (issues #193, #194). Distinct seed from `execLinkId` so a derived
+/// and an explicit arrow between the same node pair never collide on
+/// one id; the `from_pin` is mixed in so a Branch's `then` and `else`
+/// arrows to the *same* target stay distinct. Lives in the link
+/// namespace (bit 63 = 1) like `linkId`/`execLinkId`.
+fn explicitExecLinkId(from_node: u32, from_pin: []const u8, to_node: u32) u64 {
+    var h = std.hash.Wyhash.init(0xE6E07);
+    h.update(std.mem.asBytes(&from_node));
+    h.update(from_pin);
+    h.update(&[_]u8{0}); // delimiter, as in `linkId`
+    h.update(std.mem.asBytes(&to_node));
+    return (h.final() & 0x7FFF_FFFF_FFFF_FFFF) | (@as(u64, 1) << 63);
+}
+
 /// Record a pin in the per-frame registry so a later `queryNewLink` /
 /// `queryDeletedLink` id can be resolved back to `(node, name, dir)`.
 /// Call once per `ne.beginPin` with the same id and direction.
@@ -807,10 +1178,48 @@ fn recordPin(s: *FlowDocState, node_id: u32, name: []const u8, dir: PinDir) void
         .node_id = node_id,
         .name = name,
         .dir = dir,
+        .kind = .data,
     }) catch |err| {
         // A dropped pin can't be resolved this frame, so a drag onto it
         // silently rejects — surface the cause rather than swallowing it.
         std.log.err("flow: record pin failed: {s}", .{@errorName(err)});
+    };
+}
+
+/// Record a *named* exec OUTPUT pin (`then`/`else`/`body`/`case<N>`/
+/// `default`) so a drag from it is accepted as the *source* of an
+/// `ExecEdge` (issue #196). Its editor id is `pinId(node, name,
+/// .output)` — the same id `renderExecOutPin` draws and
+/// `renderExplicitExecEdges` wires — but it's tagged `.exec` so it
+/// can't be cross-wired to a data input. The borrowed `name` must
+/// outlive the frame (the control-pin names are static literals).
+fn recordExecOutPin(s: *FlowDocState, node_id: u32, name: []const u8) void {
+    s.pins.append(s.doc.allocator(), .{
+        .id = pinId(node_id, name, .output),
+        .node_id = node_id,
+        .name = name,
+        .dir = .output,
+        .kind = .exec,
+    }) catch |err| {
+        std.log.err("flow: record exec-out pin failed: {s}", .{@errorName(err)});
+    };
+}
+
+/// Record a node's exec-IN anchor (the `▼` top-center anchor) as a
+/// droppable exec *input* target so an `ExecEdge` drag can land on it
+/// (issue #196). An exec target is a *bare* node ref — it has no
+/// `to_pin` — so the entry's `name` is the empty string. Its id is
+/// `execPinId(node, .input)`, matching the anchor `renderNodeBody`
+/// draws and the target side `renderExplicitExecEdges` wires.
+fn recordExecInPin(s: *FlowDocState, node_id: u32) void {
+    s.pins.append(s.doc.allocator(), .{
+        .id = execPinId(node_id, .input),
+        .node_id = node_id,
+        .name = "",
+        .dir = .input,
+        .kind = .exec,
+    }) catch |err| {
+        std.log.err("flow: record exec-in pin failed: {s}", .{@errorName(err)});
     };
 }
 
@@ -925,6 +1334,24 @@ fn handleLinkCreate(s: *FlowDocState) void {
     const a_pin = sp.?;
     const b_pin = ep.?;
 
+    // Data and exec pins live in one registry but two namespaces: a
+    // control (exec) edge can't terminate on a data pin and a data wire
+    // can't terminate on an exec anchor (issue #196). A mixed-kind drag
+    // is therefore always invalid — reject before either the data or the
+    // exec path runs.
+    if (a_pin.kind != b_pin.kind) {
+        _ = ne.rejectNewItem(.{ 1.0, 0.3, 0.3, 1.0 }, 2.0);
+        return;
+    }
+
+    // Both endpoints exec: this is a control-edge author/re-route. The
+    // data-edge rules don't apply (an exec target is a bare node, not a
+    // typed pin), so it gets its own path.
+    if (a_pin.kind == .exec) {
+        handleExecLinkCreate(s, a_pin, b_pin);
+        return;
+    }
+
     // Same-direction drag: not a create. If the dragged-from pin owns
     // an existing edge this is a re-route of that edge's endpoint;
     // otherwise it's an invalid create and must be rejected.
@@ -967,6 +1394,48 @@ fn handleLinkCreate(s: *FlowDocState) void {
     if (ne.acceptNewItem(.{ 0.3, 1.0, 0.4, 1.0 }, 2.0)) {
         appendEdge(s, out_pin, in_pin) catch |err| {
             std.log.err("flow: add edge failed: {s}", .{@errorName(err)});
+        };
+    }
+}
+
+/// Author a control (`ExecEdge`) edge from a named exec OUTPUT pin to a
+/// node's exec-IN anchor (issue #196). Both `a_pin` and `b_pin` are
+/// already known to be `.exec`-kind. A valid control edge runs from an
+/// exec output (the `then`/`else`/`body`/`case<N>`/`default` source) to
+/// an exec input (the `▼` anchor — a bare node target with empty
+/// `name`); `validateExecEdge` then enforces the same rules
+/// flow-codegen's `validate` does so the editor can never write a flow
+/// codegen rejects as `MalformedFlow`.
+fn handleExecLinkCreate(s: *FlowDocState, a_pin: PinEntry, b_pin: PinEntry) void {
+    // An exec output → exec input is the only legal shape. Two outputs
+    // or two inputs is not a create (and an exec edge has no re-route-by-
+    // same-direction gesture — re-routing is delete + re-drag), so reject.
+    if (a_pin.dir == b_pin.dir) {
+        _ = ne.rejectNewItem(.{ 1.0, 0.3, 0.3, 1.0 }, 2.0);
+        return;
+    }
+    const out_pin = if (a_pin.dir == .output) a_pin else b_pin;
+    const in_pin = if (a_pin.dir == .output) b_pin else a_pin;
+
+    // Enforce the flow-codegen rules at author time (control source,
+    // no self-loop, at-most-one exec parent, no duplicate). On any
+    // violation reject the drop and leave `exec_edges` untouched — the
+    // red flash is the user-facing feedback (the editor has no toast
+    // path; rejection is how every other invalid drag surfaces).
+    validateExecEdge(
+        s.doc.nodes,
+        s.doc.exec_edges,
+        out_pin.node_id,
+        out_pin.name,
+        in_pin.node_id,
+    ) catch {
+        _ = ne.rejectNewItem(.{ 1.0, 0.3, 0.3, 1.0 }, 2.0);
+        return;
+    };
+
+    if (ne.acceptNewItem(.{ 0.3, 1.0, 0.4, 1.0 }, 2.0)) {
+        appendExecEdge(s, out_pin.node_id, out_pin.name, in_pin.node_id) catch |err| {
+            std.log.err("flow: add exec edge failed: {s}", .{@errorName(err)});
         };
     }
 }
@@ -1121,7 +1590,7 @@ fn handleLinkDelete(s: *FlowDocState) void {
         // not accepted: accepting a no-op delete would leave the edge in
         // `doc.edges` while the editor believed it gone. `false` here
         // means "no edge matched"; only `true` is a real removal.
-        if (deleteEdgeByLinkId(s, del_id)) |removed| {
+        if (deleteLinkByLinkId(s, del_id)) |removed| {
             if (removed) {
                 _ = ne.acceptDeletedItem(true);
             } else {
@@ -1160,7 +1629,26 @@ fn linkId(e: flow_io.Edge) u64 {
     return (h.final() & 0x7FFF_FFFF_FFFF_FFFF) | (@as(u64, 1) << 63);
 }
 
-const PinDir = enum { input, output };
+/// Map a comment's *stable* id (`Comment.id`, labelle-gui#188) into the
+/// node-editor's id namespace. Keyed by the stable id — never the slice
+/// index — so deleting a non-last comment doesn't shift surviving frames
+/// onto another frame's editor (drag/resize) state.
+///
+/// Comment frames are rendered as imgui-node-editor *group* nodes so the
+/// editor drags/resizes them natively, but they're not `flow_io.Node`s —
+/// they need `NodeId`s that can't collide with a real node's id
+/// (`@intCast(n.id)`) OR a pin id (`pinId` packs `node_id << 30 | hash`,
+/// reaching 2^40 once a node id hits ~1024). The old scheme offset comment
+/// ids by 2^40, which sits *inside* that pin space and collided in flows
+/// with ~1024+ nodes (labelle-gui#203). Instead, comments now draw their
+/// id from the SAME counter as nodes (`nextNodeId`/`max_node_id`), so the
+/// identity map below is both small (below the 2^30 pin floor) and unique
+/// against node ids by construction — no separate region, no collision.
+pub fn commentNodeId(comment_id: u32) u64 {
+    return @as(u64, comment_id);
+}
+
+pub const PinDir = enum { input, output };
 
 /// A frame-scoped set of pin names, used to de-duplicate the pins a
 /// `Subflow` node emits within one direction. Keyed by the name bytes;
@@ -1174,11 +1662,96 @@ const PinNameSet = std.StringHashMap(void);
 /// whole pin-id space stays disjoint from link ids (`linkId` always
 /// sets bit 63). Collisions within the name-hash bits are astronomically
 /// unlikely and only cost a mis-drawn link, never data loss.
-fn pinId(node: u32, name: []const u8, dir: PinDir) u64 {
+pub fn pinId(node: u32, name: []const u8, dir: PinDir) u64 {
     var h = std.hash.Wyhash.init(node);
     h.update(name);
     const base = (h.final() & 0x3FFF_FFFF) | (@as(u64, node) << 30);
     return if (dir == .output) base | (@as(u64, 1) << 62) else base;
+}
+
+/// The editor's default comment-frame tint when a `Comment` carries no
+/// explicit `color` — a soft, low-alpha amber so the frame reads as an
+/// annotation behind the nodes without obscuring them.
+const default_comment_fill: [4]f32 = .{ 0.95, 0.80, 0.35, 0.12 };
+const default_comment_border: [4]f32 = .{ 0.95, 0.80, 0.35, 0.45 };
+
+/// Unpack a packed `0xRRGGBBAA` color into a normalized `[4]f32` rgba.
+fn unpackRgba(packed_rgba: u32) [4]f32 {
+    return .{
+        @as(f32, @floatFromInt((packed_rgba >> 24) & 0xFF)) / 255.0,
+        @as(f32, @floatFromInt((packed_rgba >> 16) & 0xFF)) / 255.0,
+        @as(f32, @floatFromInt((packed_rgba >> 8) & 0xFF)) / 255.0,
+        @as(f32, @floatFromInt(packed_rgba & 0xFF)) / 255.0,
+    };
+}
+
+/// Render every comment / group frame as an imgui-node-editor *group*
+/// node (labelle-gui#188). Group nodes are translucent, labeled,
+/// resizable rectangles the editor draws *behind* ordinary nodes and
+/// drags/resizes natively — exactly the v1 "cosmetic backdrop" shape.
+///
+/// Called before the node loop in `renderCanvas` so the groups are
+/// emitted first (and so drawn behind). Position is seeded from each
+/// `Comment`'s `x`/`y` on the layout frame, then read back every frame
+/// (along with the live group size) so a drag or resize updates the
+/// `Comment` and marks the doc dirty — a Save then persists the change.
+fn renderComments(s: *FlowDocState) void {
+    for (s.doc.comments) |*c| {
+        // A defensively-assigned id for any frame that somehow reached the
+        // canvas without one (id `0` is the "unassigned" sentinel). The
+        // loader and `appendComment` both assign ids, so this is belt-and-
+        // braces — but a `0` id would map every such frame onto node-editor
+        // id 0 and bleed editor state. Shares the node id counter (#203).
+        if (c.id == 0) c.id = s.doc.nextNodeId();
+        const id = commentNodeId(c.id);
+
+        // Seed the editor's position from the doc the first frame, the
+        // same handoff the node loop uses (`needs_layout`). After that the
+        // editor owns position; we read it back below.
+        if (s.needs_layout) {
+            ne.setNodePosition(id, .{ c.x, c.y });
+        }
+
+        const fill = if (c.color) |col| unpackRgba(col) else default_comment_fill;
+        const border = if (c.color) |col| brighten(unpackRgba(col)) else default_comment_border;
+
+        ne.pushStyleColor(.group_bg, fill);
+        ne.pushStyleColor(.group_border, border);
+        ne.pushStyleVar1f(.group_rounding, 6.0);
+        defer {
+            ne.popStyleVar(1);
+            ne.popStyleColor(2);
+        }
+
+        ne.beginNode(id);
+        // Header label sits at the group's top-left, drawn above the
+        // translucent backdrop the `ne.group` call lays down.
+        const label = if (c.text.len > 0) c.text else "(comment)";
+        zgui.textUnformatted(label);
+        ne.group(.{ c.w, c.h });
+        ne.endNode();
+
+        // Pull live position back so a drag persists. Size is NOT read
+        // back: `getNodeSize` reports content + header/padding chrome
+        // (always >= the requested group size), so adopting it would
+        // feedback-loop (grow every frame); guarding it grow-only — the
+        // prior approach — instead silently blocked shrinking (bugbot).
+        // v1 makes the inspector w/h authoritative (both grow AND shrink
+        // work, and aren't overwritten); canvas drag-resize persistence
+        // is a tracked follow-up.
+        const pos = ne.getNodePosition(id);
+        if (pos[0] != c.x or pos[1] != c.y) {
+            c.x = pos[0];
+            c.y = pos[1];
+            s.is_dirty = true;
+        }
+    }
+}
+
+/// Lift a fill color's alpha toward opacity for use as a border tint, so
+/// a low-alpha fill still gets a visible edge.
+fn brighten(rgba: [4]f32) [4]f32 {
+    return .{ rgba[0], rgba[1], rgba[2], @min(1.0, rgba[3] + 0.4) };
 }
 
 fn renderNodeBody(s: *FlowDocState, allocator: std.mem.Allocator, n: flow_io.Node) void {
@@ -1193,18 +1766,36 @@ fn renderNodeBody(s: *FlowDocState, allocator: std.mem.Allocator, n: flow_io.Nod
     // between consecutive command nodes is drawn by `renderExecEdges`
     // after the data-edge loop in `renderCanvas`.
     //
-    // We deliberately do *not* call `recordPin` for exec pins so the
-    // `s.pins` per-frame registry stays data-only — any drag gesture
-    // on an exec anchor then fails the `findPin` lookup in
-    // `handleLinkCreate` and the editor rejects it. That's the
-    // "derived, read-only" contract: the user can't author or
-    // re-route an exec arrow, they only see what the topo sort
-    // produced.
+    // The exec-OUT command anchor (`execPinId(.output)`) drives the
+    // *derived* #172 spine and stays read-only: it is never recorded, so
+    // a drag from it fails the `findPin` lookup in `handleLinkCreate` and
+    // is rejected — the user can't author the linear spine, only see what
+    // the topo sort produced. The exec-IN anchor below, by contrast, is a
+    // recorded drop *target* for an authored `ExecEdge` (issue #196).
     const is_command = isCommandNode(n);
-    if (is_command and n.kind != .event) {
+    // The exec-in anchor is where an incoming control arrow lands. Emit it
+    // for command nodes (the derived linear spine) AND for any explicit
+    // `exec_edge` target — a branch/loop body node may be `.other` (e.g. a
+    // nested Branch/loop) and still needs the anchor, else the amber
+    // control arrow has nothing to attach to (labelle-gui#193/#194, bugbot).
+    //
+    // It is recorded as an `.exec` input for *every* such node — not just
+    // existing targets — so a control drag can land on a node that has no
+    // incoming exec edge yet (authoring the first one, issue #196).
+    // Control nodes (Branch/ForRange/While/Switch and the time-control
+    // Once/Cooldown/Delay, flow-codegen#47/#48) are `.other`-kind, so
+    // `isCommandNode` is false for them — but they sit on the exec spine
+    // and must expose an exec-in anchor even when freshly placed, else the
+    // first incoming control arrow has nothing to land on and the node
+    // silently can't be wired. Treat any control node as needing the
+    // anchor, the same way a command node does.
+    const needs_exec_in = (is_command or isControlNode(n) or
+        isExplicitExecTarget(s.doc.exec_edges, n.id)) and n.kind != .event;
+    if (needs_exec_in) {
         ne.beginPin(execPinId(n.id, .input), .input);
         zgui.text("▼", .{});
         ne.endPin();
+        recordExecInPin(s, n.id);
     }
     zgui.text("[{d}] {s}", .{ n.id, n.type_name });
     // Emit the exec-out anchor at the *end* of the body via `defer` so
@@ -1415,14 +2006,28 @@ fn renderNodeBody(s: *FlowDocState, allocator: std.mem.Allocator, n: flow_io.Nod
             defer seen_in.deinit();
             var seen_out = PinNameSet.init(allocator);
             defer seen_out.deinit();
+            // On-disk `.flow.jsonc` edges + flow-codegen address CustomNode
+            // inputs *positionally* (`arg0`, `arg1`, …; codegen resolves
+            // `arg{d}`), not by catalog pin name. Render each input pin under
+            // its positional id so data edges resolve, while showing the
+            // catalog label for the human (labelle-gui#189). Static names
+            // keep `recordPin`'s borrowed slice valid past this frame.
+            const arg_pin_names = [_][]const u8{
+                "arg0", "arg1", "arg2",  "arg3",  "arg4",  "arg5",  "arg6",  "arg7",
+                "arg8", "arg9", "arg10", "arg11", "arg12", "arg13", "arg14", "arg15",
+            };
+            var in_idx: usize = 0;
             for (entry.pins) |p| switch (p.dir) {
                 .input => {
-                    const dup = (seen_in.fetchPut(p.name, {}) catch null) != null;
+                    if (in_idx >= arg_pin_names.len) continue;
+                    const arg_name = arg_pin_names[in_idx];
+                    in_idx += 1;
+                    const dup = (seen_in.fetchPut(arg_name, {}) catch null) != null;
                     if (dup) continue;
-                    ne.beginPin(pinId(n.id, p.name, .input), .input);
+                    ne.beginPin(pinId(n.id, arg_name, .input), .input);
                     zgui.text("> {s}: {s}", .{ p.label, p.type_name });
                     ne.endPin();
-                    recordPin(s, n.id, p.name, .input);
+                    recordPin(s, n.id, arg_name, .input);
                 },
                 .output => {
                     const dup = (seen_out.fetchPut(p.name, {}) catch null) != null;
@@ -1435,8 +2040,201 @@ fn renderNodeBody(s: *FlowDocState, allocator: std.mem.Allocator, n: flow_io.Nod
             };
         },
         .other => {
-            // Show extras as a compact hint so the user can tell nodes
-            // apart even though the editor can't field-edit them.
+            // Value/expression node kinds the model doesn't field-edit but
+            // that DO carry data pins the edges reference. Pin names mirror
+            // flow-codegen's convention so links resolve (labelle-gui#189).
+            // String literals are static, so `recordPin`'s borrowed slice
+            // stays valid.
+            if (std.mem.eql(u8, n.type_name, "BinOp") or
+                std.mem.eql(u8, n.type_name, "Compare"))
+            {
+                // Arithmetic (BinOp) and comparison (Compare) share the
+                // binary a/b -> result shape (flow-codegen#7).
+                ne.beginPin(pinId(n.id, "a", .input), .input);
+                zgui.text("> a", .{});
+                ne.endPin();
+                recordPin(s, n.id, "a", .input);
+                ne.beginPin(pinId(n.id, "b", .input), .input);
+                zgui.text("> b", .{});
+                ne.endPin();
+                recordPin(s, n.id, "b", .input);
+                ne.beginPin(pinId(n.id, "result", .output), .output);
+                zgui.text("result >", .{});
+                ne.endPin();
+                recordPin(s, n.id, "result", .output);
+            } else if (std.mem.eql(u8, n.type_name, "Logic")) {
+                // Boolean logic (flow-codegen#7): `not` is unary (`a`
+                // only), `and`/`or` are binary. Read the op from extras to
+                // decide whether to expose the `b` pin.
+                var logic_unary = false;
+                for (n.extras) |kv| {
+                    if (std.mem.eql(u8, kv.key, "op") and
+                        std.mem.eql(u8, kv.value_text, "not")) logic_unary = true;
+                }
+                ne.beginPin(pinId(n.id, "a", .input), .input);
+                zgui.text("> a", .{});
+                ne.endPin();
+                recordPin(s, n.id, "a", .input);
+                if (!logic_unary) {
+                    ne.beginPin(pinId(n.id, "b", .input), .input);
+                    zgui.text("> b", .{});
+                    ne.endPin();
+                    recordPin(s, n.id, "b", .input);
+                }
+                ne.beginPin(pinId(n.id, "result", .output), .output);
+                zgui.text("result >", .{});
+                ne.endPin();
+                recordPin(s, n.id, "result", .output);
+            } else if (std.mem.eql(u8, n.type_name, "Literal") or
+                std.mem.eql(u8, n.type_name, "Identifier"))
+            {
+                ne.beginPin(pinId(n.id, "value", .output), .output);
+                zgui.text("value >", .{});
+                ne.endPin();
+                recordPin(s, n.id, "value", .output);
+            } else if (std.mem.eql(u8, n.type_name, "IntToString") or
+                std.mem.eql(u8, n.type_name, "FloatToString"))
+            {
+                // Scalar-to-string reporters (flow-codegen#26). One data
+                // INPUT `value` (the number to stringify) + one data
+                // OUTPUT `value` (the `[]const u8` result). Both share the
+                // name `value`; the pin id encodes direction, so input and
+                // output are distinct ids and codegen reads them by
+                // direction the same way. No exec pins — they render as
+                // rounded reporters (see `nodeVisual` / `isReporterTypeName`).
+                ne.beginPin(pinId(n.id, "value", .input), .input);
+                zgui.text("> value", .{});
+                ne.endPin();
+                recordPin(s, n.id, "value", .input);
+                ne.beginPin(pinId(n.id, "value", .output), .output);
+                zgui.text("value >", .{});
+                ne.endPin();
+                recordPin(s, n.id, "value", .output);
+            } else if (std.mem.eql(u8, n.type_name, "Concat") or
+                std.mem.eql(u8, n.type_name, "Format"))
+            {
+                // Variadic string reporters (flow-codegen#26). A dynamic
+                // set of `arg<N>` data INPUT pins (codegen joins them, in
+                // order) + one `value` data OUTPUT (`[]const u8`). The arg
+                // count is derived from the data edges already wired into
+                // this node, plus one spare slot so a fresh node is always
+                // wireable (`varArgInputCount`). `Format` additionally
+                // carries a `template` field (the `std.fmt` format string),
+                // shown in the inspector + the extras hint below. No exec
+                // pins — rounded reporters (see `isReporterTypeName`).
+                const arg_count = varArgInputCount(n.id, s.doc.edges);
+                for (0..arg_count) |i| {
+                    ne.beginPin(pinId(n.id, var_arg_pin_names[i], .input), .input);
+                    zgui.text("> {s}", .{var_arg_pin_names[i]});
+                    ne.endPin();
+                    recordPin(s, n.id, var_arg_pin_names[i], .input);
+                }
+                ne.beginPin(pinId(n.id, "value", .output), .output);
+                zgui.text("value >", .{});
+                ne.endPin();
+                recordPin(s, n.id, "value", .output);
+            } else if (isInputReporter(n.type_name)) {
+                // Input reporters (labelle-gui#208 / flow-codegen#51). They
+                // poll the raylib-style input mixin and produce a single
+                // `value` data OUTPUT — bool for the `IsKey*`/`IsMouseButton*`
+                // predicates, f32 for the `GetMouse*` getters. They take NO
+                // data input pins: the `IsKey*` `key` (a `KeyboardKey` tag)
+                // and `IsMouseButton*` `button` (a `MouseButton` tag) are
+                // on-node FIELDs (see `other_field_specs`), spliced inline by
+                // codegen; `GetMouse*` carry no field at all. No exec pins —
+                // rounded reporters (see `isReporterTypeName`).
+                ne.beginPin(pinId(n.id, "value", .output), .output);
+                zgui.text("value >", .{});
+                ne.endPin();
+                recordPin(s, n.id, "value", .output);
+            } else if (std.mem.eql(u8, n.type_name, "SetField")) {
+                ne.beginPin(pinId(n.id, "entity", .input), .input);
+                zgui.text("> entity", .{});
+                ne.endPin();
+                recordPin(s, n.id, "entity", .input);
+                ne.beginPin(pinId(n.id, "value", .input), .input);
+                zgui.text("> value", .{});
+                ne.endPin();
+                recordPin(s, n.id, "value", .input);
+            } else if (std.mem.eql(u8, n.type_name, "Branch")) {
+                // Control-flow if/then-else (flow-codegen#8, issue #193).
+                // Data INPUT `cond`; two exec OUTPUT pins `then`/`else`.
+                // The `cond` pin is recorded as a data input so wires into
+                // it can be authored; the `then`/`else` exec outputs are
+                // recorded as `.exec` outputs by `renderExecOutPin` so a
+                // control edge can be dragged *from* them (issue #196).
+                ne.beginPin(pinId(n.id, "cond", .input), .input);
+                zgui.text("> cond", .{});
+                ne.endPin();
+                recordPin(s, n.id, "cond", .input);
+                renderExecOutPin(s, n.id, "then");
+                renderExecOutPin(s, n.id, "else");
+            } else if (std.mem.eql(u8, n.type_name, "ForRange")) {
+                // Counted loop (flow-codegen#21, issue #194). Data inputs
+                // `start`/`end`/`step`; data OUTPUT `index`; exec OUTPUT
+                // `body` (the loop body's entry).
+                ne.beginPin(pinId(n.id, "start", .input), .input);
+                zgui.text("> start", .{});
+                ne.endPin();
+                recordPin(s, n.id, "start", .input);
+                ne.beginPin(pinId(n.id, "end", .input), .input);
+                zgui.text("> end", .{});
+                ne.endPin();
+                recordPin(s, n.id, "end", .input);
+                ne.beginPin(pinId(n.id, "step", .input), .input);
+                zgui.text("> step", .{});
+                ne.endPin();
+                recordPin(s, n.id, "step", .input);
+                ne.beginPin(pinId(n.id, "index", .output), .output);
+                zgui.text("index >", .{});
+                ne.endPin();
+                recordPin(s, n.id, "index", .output);
+                renderExecOutPin(s, n.id, "body");
+            } else if (std.mem.eql(u8, n.type_name, "While")) {
+                // Conditional loop (flow-codegen#21, issue #194). Data
+                // input `cond`; exec OUTPUT `body`.
+                ne.beginPin(pinId(n.id, "cond", .input), .input);
+                zgui.text("> cond", .{});
+                ne.endPin();
+                recordPin(s, n.id, "cond", .input);
+                renderExecOutPin(s, n.id, "body");
+            } else if (std.mem.eql(u8, n.type_name, "Once") or
+                std.mem.eql(u8, n.type_name, "Cooldown") or
+                std.mem.eql(u8, n.type_name, "Delay"))
+            {
+                // Time-control command nodes (flow-codegen#47, #48). No data
+                // pins; one exec OUTPUT `body` (the guarded step). The
+                // exec-IN anchor is emitted by the generic command/control
+                // header above (`needs_exec_in`), so these render as
+                // rectangular command nodes with an exec-in + `body`
+                // exec-out — matching ForRange/While's silhouette. The
+                // `Cooldown`/`Delay` `seconds` field shows in the inspector
+                // (a `.literal` widget) and in the extras hint below.
+                renderExecOutPin(s, n.id, "body");
+            } else if (std.mem.eql(u8, n.type_name, "Switch")) {
+                // Multi-way control (flow-codegen#22, issue #199). One
+                // data INPUT `selector` (the value switched on, wired
+                // like Branch's `cond`); N `case<N>` + a `default` exec
+                // OUTPUT pin, each an amber control-flow source drawn
+                // like Branch's `then`/`else` (draggable via #196).
+                //
+                // Cases are dynamic, so the rendered `case<N>` count is
+                // derived from the exec edges already wired *from* this
+                // node, plus one spare slot (so a fresh Switch with no
+                // edges still shows `case0` to wire into) — see
+                // `switchCaseOutputCount`. `default` always renders.
+                ne.beginPin(pinId(n.id, "selector", .input), .input);
+                zgui.text("> selector", .{});
+                ne.endPin();
+                recordPin(s, n.id, "selector", .input);
+                const case_count = switchCaseOutputCount(n.id, s.doc.exec_edges);
+                for (0..case_count) |i| {
+                    renderExecOutPin(s, n.id, case_pin_names[i]);
+                }
+                renderExecOutPin(s, n.id, "default");
+            }
+            // Show extras as a compact hint (e.g. BinOp `op`, Literal
+            // `value`) so the user can tell nodes apart.
             for (n.extras) |kv| {
                 zgui.textDisabled("{s}: {s}", .{ kv.key, kv.value_text });
             }
@@ -1446,22 +2244,77 @@ fn renderNodeBody(s: *FlowDocState, allocator: std.mem.Allocator, n: flow_io.Nod
 
 /// Per-node visual style — corner radius + border color. Drives the
 /// command vs reporter visual difference (RFC §6, phase 4 item 6).
-const NodeVisual = struct {
+pub const NodeVisual = struct {
     rounding: f32,
     border: [4]f32,
 };
+
+/// Whether a built-in `.other`-kind node renders as a *reporter* (rounded
+/// silhouette, data-only, off the exec spine) rather than a command.
+/// `.other` carries no command/reporter polarity in `NodeKind`, so the
+/// editor classifies these expression nodes by `type_name` — the same set
+/// flow-codegen treats as pure-value reporters. The string/text reporters
+/// (`Concat`/`Format`/`IntToString`/`FloatToString`, flow-codegen#26) and the
+/// input reporters (`IsKeyDown`/`IsKeyPressed`/`IsKeyReleased`,
+/// `IsMouseButtonDown`/`IsMouseButtonPressed`/`IsMouseButtonReleased`,
+/// `GetMouseX`/`GetMouseY`/`GetMouseWheel`, labelle-gui#208 / flow-codegen#51)
+/// join this set so `nodeVisual` gives them the rounded shape and the generic
+/// classifier never awards them an exec-in anchor (they're not
+/// `isControlNode`, so `needs_exec_in` stays false).
+pub fn isReporterTypeName(type_name: []const u8) bool {
+    const reporters = [_][]const u8{
+        "BinOp",                  "Compare",               "Logic",                "Literal",
+        "Identifier",             "GetComponent",          "Concat",               "Format",
+        "IntToString",            "FloatToString",
+        // Input reporters (labelle-gui#208 / flow-codegen#51): bool key/mouse
+        // predicates + f32 mouse getters, read inside per-frame flows.
+        "IsKeyDown",              "IsKeyPressed",          "IsKeyReleased",
+        "IsMouseButtonDown",      "IsMouseButtonPressed",  "IsMouseButtonReleased",
+        "GetMouseX",              "GetMouseY",             "GetMouseWheel",
+    };
+    for (reporters) |r| {
+        if (std.mem.eql(u8, type_name, r)) return true;
+    }
+    return false;
+}
+
+/// The input reporter type names (labelle-gui#208 / flow-codegen#51, #52) —
+/// `IsKey*`/`IsMouseButton*` predicates + `GetMouse*` getters. Each renders
+/// a single `value` data OUTPUT and no data inputs. Kept as a small set
+/// (mirrors `isReporterTypeName`) so the `.other` pin-render arm reads as a
+/// call, not a 9-way `or` chain (gemini #212).
+fn isInputReporter(type_name: []const u8) bool {
+    const names = [_][]const u8{
+        "IsKeyDown",         "IsKeyPressed",         "IsKeyReleased",
+        "IsMouseButtonDown", "IsMouseButtonPressed", "IsMouseButtonReleased",
+        "GetMouseX",         "GetMouseY",            "GetMouseWheel",
+    };
+    for (names) |n| {
+        if (std.mem.eql(u8, type_name, n)) return true;
+    }
+    return false;
+}
 
 /// Map a node kind to its visual treatment. Commands are rectangular
 /// (rounding 4), reporters rounded (rounding 14), the `Event` trigger
 /// stays command-shaped but with a warm border color so the entry point
 /// reads at a glance. Unknown kinds get the neutral default.
-fn nodeVisual(n: flow_io.Node) NodeVisual {
+pub fn nodeVisual(n: flow_io.Node) NodeVisual {
     const command_round: f32 = 4.0;
     const reporter_round: f32 = 14.0;
     const neutral_border: [4]f32 = .{ 0.4, 0.4, 0.45, 1.0 };
     const reporter_border: [4]f32 = .{ 0.4, 0.65, 0.45, 1.0 };
     const command_border: [4]f32 = .{ 0.4, 0.55, 0.85, 1.0 };
     const trigger_border: [4]f32 = .{ 0.95, 0.74, 0.2, 1.0 };
+
+    // `.other` expression reporters (BinOp/Compare/Logic/Literal/Identifier
+    // and the string/text reporters, flow-codegen#26) are classified by
+    // `type_name` — they carry no polarity in `NodeKind`. Round them and
+    // give them the reporter border so they read as pure-value nodes.
+    if (n.kind == .other and isReporterTypeName(n.type_name)) return .{
+        .rounding = reporter_round,
+        .border = reporter_border,
+    };
 
     switch (n.kind) {
         // Reporter ops (RFC §6) — rounded, green-ish border.
@@ -1731,7 +2584,73 @@ fn renderInspector(s: *FlowDocState) void {
     renderNodePalette(s);
     zgui.spacing();
     zgui.separator();
+    renderCommentsInspector(s);
+    zgui.spacing();
+    zgui.separator();
     renderSelectedNode(s);
+}
+
+/// Inspector section for the comment / group frames (labelle-gui#188).
+/// Lists every frame with editable `text` and `x`/`y`/`w`/`h` geometry,
+/// plus a delete button. The canvas-side `renderComments` already moves
+/// frames by drag; this gives precise edits and is the editing surface
+/// when a frame is dragged behind the nodes and hard to grab. Editing any
+/// field marks the doc dirty and re-seeds the layout so the canvas picks
+/// up the new geometry next frame.
+fn renderCommentsInspector(s: *FlowDocState) void {
+    const a = s.doc.allocator();
+    zgui.text("Comments ({d})", .{s.doc.comments.len});
+    if (s.doc.comments.len == 0) {
+        zgui.textDisabled("(none — \"+ Comment\" adds a frame)", .{});
+        return;
+    }
+
+    var id_buf: [64]u8 = undefined;
+    var remove_idx: ?usize = null;
+    for (s.doc.comments, 0..) |*c, i| {
+        zgui.pushIntId(@intCast(i));
+        defer zgui.popId();
+
+        zgui.setNextItemWidth(180);
+        var text_buf: ValueBuf = undefined;
+        seedBuf(&text_buf, c.text);
+        if (zgui.inputText("##cmt_text", .{ .buf = &text_buf })) {
+            c.text = dupZ(a, &text_buf) catch c.text;
+            s.is_dirty = true;
+        }
+        zgui.sameLine(.{});
+        const x_id = std.fmt.bufPrintZ(&id_buf, "x##cmt{d}", .{i}) catch "x";
+        if (zgui.smallButton(x_id)) remove_idx = i;
+
+        zgui.setNextItemWidth(140);
+        if (zgui.dragFloat("xy##cmt", .{ .v = &c.x, .cfmt = "%.0f" })) {
+            s.is_dirty = true;
+            s.needs_layout = true;
+        }
+        zgui.sameLine(.{});
+        zgui.setNextItemWidth(70);
+        if (zgui.dragFloat("##cmt_y", .{ .v = &c.y, .cfmt = "%.0f" })) {
+            s.is_dirty = true;
+            s.needs_layout = true;
+        }
+
+        zgui.setNextItemWidth(140);
+        if (zgui.dragFloat("wh##cmt", .{ .v = &c.w, .min = 40, .cfmt = "%.0f" })) {
+            s.is_dirty = true;
+        }
+        zgui.sameLine(.{});
+        zgui.setNextItemWidth(70);
+        if (zgui.dragFloat("##cmt_h", .{ .v = &c.h, .min = 40, .cfmt = "%.0f" })) {
+            s.is_dirty = true;
+        }
+        zgui.separator();
+    }
+
+    if (remove_idx) |idx| {
+        deleteComment(s, idx) catch |err| {
+            std.log.err("flow: delete comment failed: {s}", .{@errorName(err)});
+        };
+    }
 }
 
 fn renderEventEditor(s: *FlowDocState) void {
@@ -2129,6 +3048,156 @@ fn renderNodePalette(s: *FlowDocState) void {
     zgui.sameLine(.{});
     if (zgui.button("+ Get/Set/Change Variable", .{})) addNode(s, .get_variable) catch |err| nodeAddErr(err);
 
+    // ── Expression / control section (issue #192) ──
+    // The value/expression/control node kinds are all `.other` — they
+    // render + inspect already, but `addNode` can't create them
+    // (`kind.typeName()` is null for `.other`). `addOtherNode` seeds an
+    // `.other` node with the one editable extra each kind's
+    // `flow_io.otherFieldSpec` exposes, so a fresh node is immediately
+    // valid + inspector-editable. Defaults are canonical JSON value text:
+    // a JSON string for `op`/`name`/`target`, a bare literal for `value`.
+    // Control nodes (Branch/ForRange/While) carry no editable field — their
+    // wiring is pins + exec edges (authoring those edges is #196).
+    zgui.spacing();
+    zgui.separator();
+
+    zgui.text("Math / Logic", .{});
+    if (zgui.button("+ BinOp", .{})) {
+        addOtherNode(s, "BinOp", &.{.{ .key = "op", .value_text = "\"add\"" }}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ Compare", .{})) {
+        addOtherNode(s, "Compare", &.{.{ .key = "op", .value_text = "\"eq\"" }}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ Logic", .{})) {
+        addOtherNode(s, "Logic", &.{.{ .key = "op", .value_text = "\"and\"" }}) catch |err| nodeAddErr(err);
+    }
+
+    zgui.text("Values", .{});
+    if (zgui.button("+ Literal", .{})) {
+        addOtherNode(s, "Literal", &.{.{ .key = "value", .value_text = "0" }}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ Identifier", .{})) {
+        addOtherNode(s, "Identifier", &.{.{ .key = "name", .value_text = "\"\"" }}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ SetField", .{})) {
+        addOtherNode(s, "SetField", &.{.{ .key = "target", .value_text = "\"\"" }}) catch |err| nodeAddErr(err);
+    }
+
+    zgui.text("Control", .{});
+    if (zgui.button("+ Branch", .{})) {
+        addOtherNode(s, "Branch", &.{}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ ForRange", .{})) {
+        addOtherNode(s, "ForRange", &.{}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ While", .{})) {
+        addOtherNode(s, "While", &.{}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    // Switch (flow-codegen#22, issue #199). Like the other control
+    // nodes it carries no editable field — its arms are pins + exec
+    // edges. A fresh Switch has no exec edges, so the renderer shows a
+    // single spare `case0` + `default` until the user wires more.
+    if (zgui.button("+ Switch", .{})) {
+        addOtherNode(s, "Switch", &.{}) catch |err| nodeAddErr(err);
+    }
+
+    // ── Time section (flow-codegen#47, #48) ──
+    // Time-control command nodes. `Once` gates its `body` to fire a single
+    // time; `Cooldown`/`Delay` carry a `seconds` (f64) field seeded to
+    // `1.0` — the same canonical JSON value text codegen parses
+    // (`{ "type": "Cooldown", "seconds": 1.0 }`). Like the other control
+    // nodes their wiring is the `body` exec edge; `Delay`'s `body` is meant
+    // to reach a `Subflow` (enforced by codegen, not the editor).
+    zgui.text("Time", .{});
+    if (zgui.button("+ Once", .{})) {
+        addOtherNode(s, "Once", &.{}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ Cooldown", .{})) {
+        addOtherNode(s, "Cooldown", &.{.{ .key = "seconds", .value_text = "1" }}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ Delay", .{})) {
+        addOtherNode(s, "Delay", &.{.{ .key = "seconds", .value_text = "1" }}) catch |err| nodeAddErr(err);
+    }
+
+    // ── Text section (flow-codegen#26) ──
+    // String/text reporter nodes — rounded, produce a `value` ([]const u8)
+    // output that wires into command data inputs (`Log`/`Emit`/
+    // `SetVariable`, …). `Format` seeds an empty Zig string literal
+    // `template` (the `std.fmt` format string, edited via the `.text`
+    // widget — matches `Identifier`'s `""` name seed); the others carry no
+    // editable field — their inputs are data pins (`Concat`/`Format` are
+    // variadic `arg<N>`; `IntToString`/`FloatToString` take one `value`).
+    zgui.text("Text", .{});
+    if (zgui.button("+ Format", .{})) {
+        addOtherNode(s, "Format", &.{.{ .key = "template", .value_text = "\"\"" }}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ Concat", .{})) {
+        addOtherNode(s, "Concat", &.{}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ IntToString", .{})) {
+        addOtherNode(s, "IntToString", &.{}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ FloatToString", .{})) {
+        addOtherNode(s, "FloatToString", &.{}) catch |err| nodeAddErr(err);
+    }
+
+    // ── Input section (labelle-gui#208 / flow-codegen#51) ──
+    // Input reporter nodes — rounded, poll the input mixin and produce a
+    // `value` output read inside per-frame flows. `IsKey*` carry a `key`
+    // FIELD (a `KeyboardKey` tag, seeded `"space"`); `IsMouseButton*` carry
+    // a `button` FIELD (a `MouseButton` tag, seeded `"left"`) — both stored
+    // as JSON strings, edited via the `.text` widget the same way
+    // `Identifier.name` is. `GetMouse*` take no field. The seeded
+    // `key`/`button` are quoted JSON-string value-text (`"\"space\""` →
+    // `"key": "space"`), matching codegen's `{ "type": "IsKeyDown",
+    // "key": "space" }` contract.
+    zgui.text("Input", .{});
+    if (zgui.button("+ IsKeyDown", .{})) {
+        addOtherNode(s, "IsKeyDown", &.{.{ .key = "key", .value_text = "\"space\"" }}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ IsKeyPressed", .{})) {
+        addOtherNode(s, "IsKeyPressed", &.{.{ .key = "key", .value_text = "\"space\"" }}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ IsKeyReleased", .{})) {
+        addOtherNode(s, "IsKeyReleased", &.{.{ .key = "key", .value_text = "\"space\"" }}) catch |err| nodeAddErr(err);
+    }
+    if (zgui.button("+ IsMouseButtonDown", .{})) {
+        addOtherNode(s, "IsMouseButtonDown", &.{.{ .key = "button", .value_text = "\"left\"" }}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ IsMouseButtonPressed", .{})) {
+        addOtherNode(s, "IsMouseButtonPressed", &.{.{ .key = "button", .value_text = "\"left\"" }}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ IsMouseButtonReleased", .{})) {
+        addOtherNode(s, "IsMouseButtonReleased", &.{.{ .key = "button", .value_text = "\"left\"" }}) catch |err| nodeAddErr(err);
+    }
+    if (zgui.button("+ GetMouseX", .{})) {
+        addOtherNode(s, "GetMouseX", &.{}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ GetMouseY", .{})) {
+        addOtherNode(s, "GetMouseY", &.{}) catch |err| nodeAddErr(err);
+    }
+    zgui.sameLine(.{});
+    if (zgui.button("+ GetMouseWheel", .{})) {
+        addOtherNode(s, "GetMouseWheel", &.{}) catch |err| nodeAddErr(err);
+    }
+
     // Raw `Call` escape hatch (RFC §7) — surfaced separately so a user
     // who finds it has knowingly opted into raw Zig source rather than
     // mistaking it for a normal palette entry.
@@ -2139,6 +3208,21 @@ fn renderNodePalette(s: *FlowDocState) void {
     zgui.sameLine(.{});
     zgui.textDisabled("(escape hatch — drops Zig source)", .{});
     renderRawCallDialog(s);
+
+    // ── Annotations section (labelle-gui#188) ──
+    // Comment / group frames — purely cosmetic backdrops behind the
+    // nodes, ignored by codegen. A "+ Comment" drops a default-sized
+    // frame; editing happens in the selected-comment inspector below.
+    zgui.spacing();
+    zgui.separator();
+    zgui.text("Annotations", .{});
+    if (zgui.button("+ Comment", .{})) {
+        appendComment(s) catch |err| {
+            std.log.err("flow: add comment failed: {s}", .{@errorName(err)});
+        };
+    }
+    zgui.sameLine(.{});
+    zgui.textDisabled("(cosmetic frame — ignored by codegen)", .{});
 
     // ── Per-plugin sections (RFC §1, §6) ──
     // For phase 4 MVP this walks the static `flow_node_catalog`.
@@ -2503,13 +3587,13 @@ fn renderOtherField(s: *FlowDocState, n: *flow_io.Node, spec: flow_io.OtherField
                 // and could never be committed — the combo would show
                 // `add` without it ever being written to the node.
                 var sel: ?usize = null;
-                for (flow_io.bin_ops, 0..) |op, i| {
+                for (spec.choices, 0..) |op, i| {
                     if (std.mem.eql(u8, op, decoded.text)) sel = i;
                 }
                 var preview_z: IdentBuf = undefined;
-                seedBuf(&preview_z, if (sel) |i| flow_io.bin_ops[i] else "");
+                seedBuf(&preview_z, if (sel) |i| spec.choices[i] else "");
                 if (zgui.beginCombo("##other_op", .{ .preview_value = &preview_z })) {
-                    for (flow_io.bin_ops, 0..) |op, i| {
+                    for (spec.choices, 0..) |op, i| {
                         var op_z: IdentBuf = undefined;
                         seedBuf(&op_z, op);
                         if (zgui.selectable(&op_z, .{ .selected = sel == i })) {
@@ -2915,6 +3999,63 @@ fn addNode(s: *FlowDocState, kind: flow_io.NodeKind) !void {
     s.is_dirty = true;
 }
 
+/// Palette path for the `.other`-kind expression/control nodes (`BinOp`,
+/// `Compare`, `Logic`, `Literal`, `Identifier`, `SetField`, `Branch`,
+/// `ForRange`, `While`). `addNode` can't reach these — it routes through
+/// `kind.typeName()`, which is null for `.other` — so this seeds an
+/// `.other` node with `type_name` plus the editable extras the inspector
+/// exposes via `flow_io.otherFieldSpec`, leaving the node immediately
+/// valid and inspector-editable. The heavy lifting (id allocation,
+/// staggered pos, arena-duped extras) lives in the pure
+/// `flow_io.appendOtherNode`; this only flips the editor's layout/dirty
+/// flags so the new node's position seeds onto the canvas.
+fn addOtherNode(
+    s: *FlowDocState,
+    type_name: []const u8,
+    default_extras: []const flow_io.KeyValue,
+) !void {
+    _ = try flow_io.appendOtherNode(&s.doc, type_name, default_extras);
+    s.needs_layout = true; // re-seed so the new node's pos is applied
+    s.is_dirty = true;
+}
+
+/// Append a fresh comment / group frame (labelle-gui#188) at a staggered
+/// default position so successive adds don't stack on one spot. Marks the
+/// doc dirty and re-seeds the layout so the new frame's position is
+/// applied to the canvas. Independent of nodes — a flow with no nodes can
+/// still carry comments.
+fn appendComment(s: *FlowDocState) !void {
+    const a = s.doc.allocator();
+    const offset: f32 = @floatFromInt((s.doc.comments.len % 8) * 24);
+    const c: flow_io.Comment = .{
+        .text = try a.dupe(u8, "Comment"),
+        .x = 24 + offset,
+        .y = 24 + offset,
+        .w = 220,
+        .h = 140,
+        // Stable editor id (labelle-gui#188) — drawn from the shared node
+        // id counter (`nextNodeId`, labelle-gui#203) so the comment's
+        // node-editor id can't collide with a node's id or a pin id.
+        // Persisted so it survives loads and never aliases another frame's
+        // editor state after a sibling delete.
+        .id = s.doc.nextNodeId(),
+    };
+    s.doc.comments = try growComments(a, s.doc.comments, c);
+    s.needs_layout = true; // re-seed so the new frame's pos is applied
+    s.is_dirty = true;
+}
+
+fn deleteComment(s: *FlowDocState, idx: usize) !void {
+    const a = s.doc.allocator();
+    s.doc.comments = try removeAt(flow_io.Comment, a, s.doc.comments, idx);
+    // Surviving frames keep their *stable* ids (labelle-gui#188), so the
+    // editor's per-frame state stays bound to the right frame — no index
+    // shift, no editor-state bleed. Re-seed positions anyway so the
+    // persisted geometry is re-applied on the next layout pass.
+    s.needs_layout = true;
+    s.is_dirty = true;
+}
+
 fn deleteNode(s: *FlowDocState, id: u32) !void {
     const a = s.doc.allocator();
     // Find the index.
@@ -2934,6 +4075,15 @@ fn deleteNode(s: *FlowDocState, id: u32) !void {
         try kept.append(a, e);
     }
     s.doc.edges = try kept.toOwnedSlice(a);
+    // Drop any exec edges touching the deleted node too — otherwise a
+    // dangling `exec_edges` entry survives the delete and corrupts the
+    // control flow on save (flow-codegen#8/#21, bugbot).
+    var kept_exec: std.ArrayList(flow_io.ExecEdge) = .empty;
+    for (s.doc.exec_edges) |x| {
+        if (x.from_node == id or x.to_node == id) continue;
+        try kept_exec.append(a, x);
+    }
+    s.doc.exec_edges = try kept_exec.toOwnedSlice(a);
     s.is_dirty = true;
 }
 
@@ -2950,6 +4100,42 @@ fn appendEdge(s: *FlowDocState, out_pin: PinEntry, in_pin: PinEntry) !void {
     };
     s.doc.edges = try growEdges(a, s.doc.edges, edge);
     s.is_dirty = true;
+}
+
+/// Append a control `flow_io.ExecEdge` from a named exec output pin to
+/// a bare target node (issue #196). The caller (`handleExecLinkCreate`)
+/// has already validated the edge via `validateExecEdge`; this only
+/// dupes the pin name into the doc arena and grows the slice.
+fn appendExecEdge(s: *FlowDocState, from_node: u32, from_pin: []const u8, to_node: u32) !void {
+    const a = s.doc.allocator();
+    const edge: flow_io.ExecEdge = .{
+        .from_node = from_node,
+        .from_pin = try a.dupe(u8, from_pin),
+        .to_node = to_node,
+    };
+    s.doc.exec_edges = try growExecEdges(a, s.doc.exec_edges, edge);
+    s.is_dirty = true;
+}
+
+/// Remove the control `ExecEdge` whose `explicitExecLinkId` matches
+/// `id` (issue #196). Returns `true` when one matched and was removed,
+/// `false` otherwise — the caller rejects the editor's delete on
+/// `false` so the canvas and `exec_edges` stay in agreement (mirrors
+/// `deleteEdgeByLinkId` for data edges). The *derived* #172 arrows use
+/// `execLinkId` ids that never match here, so they stay read-only.
+fn deleteExecEdgeByLinkId(s: *FlowDocState, id: u64) !bool {
+    const a = s.doc.allocator();
+    var idx: ?usize = null;
+    for (s.doc.exec_edges, 0..) |x, i| {
+        if (explicitExecLinkId(x.from_node, x.from_pin, x.to_node) == id) {
+            idx = i;
+            break;
+        }
+    }
+    const i = idx orelse return false;
+    s.doc.exec_edges = try removeAt(flow_io.ExecEdge, a, s.doc.exec_edges, i);
+    s.is_dirty = true;
+    return true;
 }
 
 /// Rewrite the edge at `idx` so it wires `out_pin` → `in_pin`. The
@@ -2971,6 +4157,18 @@ fn rerouteEdge(s: *FlowDocState, idx: usize, out_pin: PinEntry, in_pin: PinEntry
         .to_pin = to_pin,
     };
     s.is_dirty = true;
+}
+
+/// Remove whatever link `id` names — a data `Edge` or an explicit
+/// control `ExecEdge` (issue #196). Tries the data edges first (the
+/// common case), then the explicit exec edges. Returns `true` when one
+/// matched and was removed, `false` when nothing did — the *derived*
+/// #172 exec spine uses `execLinkId` ids that match neither table, so
+/// those arrows stay read-only and a delete on them is rejected. The
+/// caller rejects the editor's delete on `false`.
+fn deleteLinkByLinkId(s: *FlowDocState, id: u64) !bool {
+    if (try deleteEdgeByLinkId(s, id)) return true;
+    return deleteExecEdgeByLinkId(s, id);
 }
 
 /// Remove the edge whose `linkId` matches `id`. Returns `true` when an
@@ -3005,6 +4203,20 @@ fn growNodes(a: std.mem.Allocator, src: []flow_io.Node, add: flow_io.Node) ![]fl
 
 fn growEdges(a: std.mem.Allocator, src: []flow_io.Edge, add: flow_io.Edge) ![]flow_io.Edge {
     const out = try a.alloc(flow_io.Edge, src.len + 1);
+    @memcpy(out[0..src.len], src);
+    out[src.len] = add;
+    return out;
+}
+
+fn growExecEdges(a: std.mem.Allocator, src: []flow_io.ExecEdge, add: flow_io.ExecEdge) ![]flow_io.ExecEdge {
+    const out = try a.alloc(flow_io.ExecEdge, src.len + 1);
+    @memcpy(out[0..src.len], src);
+    out[src.len] = add;
+    return out;
+}
+
+fn growComments(a: std.mem.Allocator, src: []flow_io.Comment, add: flow_io.Comment) ![]flow_io.Comment {
+    const out = try a.alloc(flow_io.Comment, src.len + 1);
     @memcpy(out[0..src.len], src);
     out[src.len] = add;
     return out;

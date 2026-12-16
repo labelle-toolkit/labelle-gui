@@ -326,21 +326,61 @@ pub const OtherFieldSpec = struct {
     /// Inspector label shown next to the widget.
     label: []const u8,
     widget: OtherFieldWidget,
+    /// Closed choice list for `.op_combo` (empty for other widgets).
+    choices: []const []const u8 = &.{},
 };
 
 /// The closed list of `BinOp.op` values offered by the combo box.
 pub const bin_ops = [_][]const u8{ "add", "sub", "mul", "div" };
 
+/// `Compare.op` values — comparison operators (flow-codegen#7).
+pub const compare_ops = [_][]const u8{ "eq", "ne", "lt", "le", "gt", "ge" };
+
+/// `Logic.op` values — boolean operators (flow-codegen#7).
+pub const logic_ops = [_][]const u8{ "and", "or", "not" };
+
 /// Recognised `.other` node types and their one editable field. Keeping
 /// this in `flow_io` (next to the model) makes it unit-testable without
 /// a GUI and keeps the editor a thin consumer.
 pub const other_field_specs = [_]OtherFieldSpec{
-    .{ .type_name = "BinOp", .key = "op", .label = "Operator", .widget = .op_combo },
+    .{ .type_name = "BinOp", .key = "op", .label = "Operator", .widget = .op_combo, .choices = &bin_ops },
+    .{ .type_name = "Compare", .key = "op", .label = "Comparison", .widget = .op_combo, .choices = &compare_ops },
+    .{ .type_name = "Logic", .key = "op", .label = "Logic", .widget = .op_combo, .choices = &logic_ops },
     .{ .type_name = "GetComponent", .key = "component", .label = "Component", .widget = .text },
     .{ .type_name = "SetField", .key = "target", .label = "Target", .widget = .text },
     .{ .type_name = "Literal", .key = "value", .label = "Value", .widget = .literal },
     .{ .type_name = "Identifier", .key = "name", .label = "Name", .widget = .text },
     .{ .type_name = "Call", .key = "callee", .label = "Callee", .widget = .text },
+    // Time-control command nodes (flow-codegen#47, #48). `Cooldown` and
+    // `Delay` each carry one `seconds` field (a JSON-native `f64` literal,
+    // e.g. `1.0`) edited verbatim through the `.literal` widget so it
+    // normalises + round-trips like any other numeric extra. `Once` has no
+    // field, so it needs no spec — its inspector shows the verbatim view.
+    .{ .type_name = "Cooldown", .key = "seconds", .label = "Seconds", .widget = .literal },
+    .{ .type_name = "Delay", .key = "seconds", .label = "Seconds", .widget = .literal },
+    // String/Text reporter nodes (flow-codegen#26). `Format` carries a
+    // `template` field — the `std.fmt` format string (e.g. `"hits={d}"`) —
+    // stored as a JSON string and edited through the `.text` widget the
+    // same way `Identifier.name` is, so it encodes/round-trips as a quoted
+    // string codegen parses verbatim. `Concat`/`IntToString`/`FloatToString`
+    // carry no editable field — their inputs are data pins — so they need
+    // no spec.
+    .{ .type_name = "Format", .key = "template", .label = "Template", .widget = .text },
+    // Input reporter nodes (labelle-gui#208 / flow-codegen#51). The
+    // `IsKey*` nodes carry a `key` field — a `KeyboardKey` enum-tag name
+    // (e.g. `"space"`) — and the `IsMouseButton*` nodes a `button` field —
+    // a `MouseButton` enum-tag name (e.g. `"left"`). Both are stored as a
+    // JSON string and edited through the `.text` widget the same way
+    // `Identifier.name`/`Format.template` are, so they round-trip as the
+    // quoted string codegen splices inline (`{ "type": "IsKeyDown",
+    // "key": "space" }`). `GetMouseX`/`GetMouseY`/`GetMouseWheel` carry no
+    // editable field — they take no inputs — so they need no spec.
+    .{ .type_name = "IsKeyDown", .key = "key", .label = "Key", .widget = .text },
+    .{ .type_name = "IsKeyPressed", .key = "key", .label = "Key", .widget = .text },
+    .{ .type_name = "IsKeyReleased", .key = "key", .label = "Key", .widget = .text },
+    .{ .type_name = "IsMouseButtonDown", .key = "button", .label = "Button", .widget = .text },
+    .{ .type_name = "IsMouseButtonPressed", .key = "button", .label = "Button", .widget = .text },
+    .{ .type_name = "IsMouseButtonReleased", .key = "button", .label = "Button", .widget = .text },
 };
 
 /// Return the editable-field spec for a node `type_name`, or null when
@@ -388,6 +428,56 @@ pub fn setExtraValue(
     };
     sortKeyValues(out);
     node.extras = out;
+}
+
+/// Append a fresh `.other`-kind node carrying `type_name` plus the seeded
+/// `default_extras`, returning the new node's id. The expression/control
+/// node kinds (`BinOp`, `Compare`, `Logic`, `Literal`, `Identifier`,
+/// `SetField`, `Branch`, `ForRange`, `While`, …) are all `.other`, so they
+/// can't route through `NodeKind.typeName()` (null for `.other`) — the
+/// editor names the type directly and seeds the one editable extra the
+/// inspector exposes via `otherFieldSpec`.
+///
+/// `default_extras` values must already be canonical JSON value text (the
+/// same shape `setExtraValue` / the inspector widgets write): a JSON
+/// string for `op`/`name`/`target` (`"add"`, `""`), a bare JSON literal
+/// for `Literal.value` (`0`). Each key + value is duped onto the doc arena
+/// so the caller's slices needn't outlive this call, and the extras stay
+/// sorted so the deterministic writer emits them unchanged. Control nodes
+/// (`Branch`/`ForRange`/`While`) pass an empty `default_extras` — their
+/// wiring is pins + exec edges, with no editable field.
+///
+/// Pure over `FlowDoc` (no editor/imgui dependency) so it's exercisable in
+/// the `zig build test` target, which excludes the zgui stack.
+pub fn appendOtherNode(
+    doc: *FlowDoc,
+    type_name: []const u8,
+    default_extras: []const KeyValue,
+) !u32 {
+    const a = doc.allocator();
+    const id = doc.nextNodeId();
+
+    // Place new nodes in a staggered cascade so they don't all stack on
+    // the origin — mirrors `flow_doc.addNode`.
+    const offset: f32 = @floatFromInt((doc.nodes.len % 8) * 30);
+    var node: Node = .{
+        .id = id,
+        .type_name = try a.dupe(u8, type_name),
+        .kind = .other,
+        .pos = .{ 40 + offset, 40 + offset },
+    };
+    for (default_extras) |kv| {
+        // `setExtraValue` dupes key + value onto `a` and keeps the slice
+        // sorted; seeding through it keeps the on-disk extras byte-identical
+        // to an inspector-edited node.
+        try setExtraValue(a, &node, kv.key, kv.value_text);
+    }
+
+    const out = try a.alloc(Node, doc.nodes.len + 1);
+    @memcpy(out[0..doc.nodes.len], doc.nodes);
+    out[doc.nodes.len] = node;
+    doc.nodes = out;
+    return id;
 }
 
 /// Decode a JSON-string `extras` value (e.g. `"add"`) back to its raw
@@ -556,6 +646,45 @@ pub const Edge = struct {
     to_pin: []const u8,
 };
 
+/// One control-flow (execution) edge — the top-level `exec_edges` block
+/// (flow-codegen#8, #21). Distinct from a data `Edge`: the source is a
+/// named exec-output pin on a `Branch` (`then`/`else`) or loop
+/// (`ForRange`/`While` → `body`); the target is a *bare* node ref (the
+/// node is *entered*, not wired to an input pin), so there's no
+/// `to_pin`. Mirrors flow-codegen's `ExecEdge`
+/// (`flow-codegen/src/flow_io.zig`), flattened to match the shape of
+/// `Edge` above.
+pub const ExecEdge = struct {
+    from_node: u32,
+    from_pin: []const u8,
+    to_node: u32,
+};
+
+/// A purely-cosmetic comment / group frame (labelle-gui#188). Editor-only
+/// annotation: a labeled, translucent rounded rectangle drawn *behind* the
+/// nodes at `x`/`y` with size `w`/`h`. Persisted in the top-level
+/// `comments` block of the `.flow.jsonc`; flow-codegen ignores the key
+/// (`ignore_unknown_fields = true`), so it has no codegen effect. `color`
+/// is a packed `0xRRGGBBAA` value — null → the editor's default frame tint.
+///
+/// `id` is a stable, monotonically-assigned identifier (labelle-gui#188)
+/// used to key the editor's group node so the editor's per-frame
+/// drag/resize state follows the *frame*, not its slice index. Deleting a
+/// non-last comment shifts indices, so an index-derived editor id would
+/// make a surviving frame inherit the deleted frame's editor state —
+/// hence a stable id. Persisted in the `comments` block; a value of `0`
+/// means "unassigned" (a pre-id file, or a default-constructed entry) and
+/// the loader assigns a fresh id on load so older files stay compatible.
+pub const Comment = struct {
+    text: []const u8 = "",
+    x: f32 = 0,
+    y: f32 = 0,
+    w: f32 = 200,
+    h: f32 = 120,
+    color: ?u32 = null,
+    id: u32 = 0,
+};
+
 /// The flow's entry point. `type` is a lifecycle event name (e.g.
 /// `OnCreate`) or `OnCall` for a subgraph (RFC §3). `arg_entity` and any
 /// other event keys are captured in `extras` so they round-trip.
@@ -619,7 +748,26 @@ pub const FlowDoc = struct {
     variables: []Variable = &.{},
     nodes: []Node = &.{},
     edges: []Edge = &.{},
-    /// Highest node id seen — the editor allocates fresh ids above this.
+    /// Control-flow (execution) edges (flow-codegen#8, #21). Empty for
+    /// every flow that declares no `Branch`/`ForRange`/`While` node — the
+    /// default and the only shape that existed before control flow.
+    /// Absence in the source file is indistinguishable from
+    /// `"exec_edges": []`; the writer emits the key only when non-empty so
+    /// pre-control-flow files round-trip byte-for-byte.
+    exec_edges: []ExecEdge = &.{},
+    /// Editor-only comment / group frames (labelle-gui#188). Empty for every
+    /// flow that declares none — the default and the only shape that
+    /// existed before comment frames. Absence in the source file is
+    /// indistinguishable from `"comments": []`; the writer emits the key
+    /// only when non-empty so pre-comment files round-trip byte-for-byte.
+    /// flow-codegen ignores the key, so it has no codegen effect.
+    comments: []Comment = &.{},
+    /// Highest id seen across BOTH nodes and comments — the editor
+    /// allocates fresh ids above this. Nodes and comment frames share one
+    /// id counter (labelle-gui#203) so a comment's node-editor id
+    /// (`commentNodeId(id) == id`) can never collide with a node's id or,
+    /// transitively, with a pin id (pins pack `node_id << 30 | hash`).
+    /// Seeded on load from every node *and* comment id; see `parse`.
     max_node_id: u32 = 0,
 
     pub fn deinit(self: *FlowDoc) void {
@@ -632,8 +780,10 @@ pub const FlowDoc = struct {
         return self.arena.allocator();
     }
 
-    /// Allocate a fresh node id one above the current maximum. Bumps
-    /// `max_node_id` so successive calls don't collide.
+    /// Allocate a fresh id one above the current maximum, used for both
+    /// nodes and comment frames (labelle-gui#203 — shared namespace). Bumps
+    /// `max_node_id` so successive calls don't collide. Ids are 1-based;
+    /// `0` stays reserved as the "unassigned" sentinel.
     pub fn nextNodeId(self: *FlowDoc) u32 {
         self.max_node_id += 1;
         return self.max_node_id;
@@ -729,6 +879,53 @@ pub fn parse(child_allocator: std.mem.Allocator, raw: []const u8) !FlowDoc {
     if (root.get("edges")) |v| {
         if (v != .array) return ParseError.BadSchema;
         doc.edges = try parseEdges(a, v.array);
+    }
+
+    // ── exec_edges ── (flow-codegen#8, #21) Control-flow edges. Absent →
+    // empty slice; the writer then omits the key so the file round-trips
+    // byte-for-byte.
+    if (root.get("exec_edges")) |v| {
+        if (v != .array) return ParseError.BadSchema;
+        doc.exec_edges = try parseExecEdges(a, v.array);
+    }
+
+    // ── comments ── (labelle-gui#188) Editor-only comment / group frames.
+    // Absent → empty slice; the writer then omits the key so the file
+    // round-trips byte-for-byte. flow-codegen ignores the key entirely.
+    if (root.get("comments")) |v| {
+        if (v != .array) return ParseError.BadSchema;
+        doc.comments = try parseComments(a, v.array);
+        // Comment frames share the node id counter (labelle-gui#203):
+        // `commentNodeId(id) == id`, so a comment id must be unique against
+        // node ids as well as other comment ids. `max_node_id` was already
+        // seeded from the node ids above; fold the persisted comment ids in
+        // too so a fresh `nextNodeId()` lands strictly above every existing
+        // id, then backfill / re-assign as needed.
+        for (doc.comments) |c| {
+            if (c.id > doc.max_node_id) doc.max_node_id = c.id;
+        }
+        // Re-assign a fresh id to any comment whose id is unassigned (`0`),
+        // duplicates another comment (labelle-gui#188 / #201), OR collides
+        // with a NODE id (labelle-gui#203) — any of these would alias two
+        // frames (or a frame and a node) onto one node-editor id and bleed
+        // drag/resize/label/selection state. `max_node_id` is seeded above,
+        // so `nextNodeId()` can't collide with anything already present.
+        for (doc.comments, 0..) |*c, i| {
+            var clash = c.id == 0;
+            if (!clash) for (doc.comments[0..i]) |prev| {
+                if (prev.id == c.id) {
+                    clash = true;
+                    break;
+                }
+            };
+            if (!clash) for (doc.nodes) |n| {
+                if (n.id == c.id) {
+                    clash = true;
+                    break;
+                }
+            };
+            if (clash) c.id = doc.nextNodeId();
+        }
     }
 
     return doc;
@@ -1022,6 +1219,64 @@ fn parseEndpoint(a: std.mem.Allocator, obj: std.json.ObjectMap) !Endpoint {
     return .{ .node = node, .pin = try a.dupe(u8, pin_v.string) };
 }
 
+/// Parse the top-level `exec_edges` array (flow-codegen#8, #21). Each
+/// entry is `{ "from": { "node", "pin" }, "to": { "node" } }`: `from` is
+/// a full pin ref (the named exec output — `then`/`else`/`body`); `to` is
+/// a *bare* node ref with no `pin` (the target node is entered, not wired
+/// to an input).
+fn parseExecEdges(a: std.mem.Allocator, arr: std.json.Array) ![]ExecEdge {
+    var out: std.ArrayList(ExecEdge) = .empty;
+    for (arr.items) |item| {
+        if (item != .object) return ParseError.BadEdge;
+        const o = item.object;
+        const from = o.get("from") orelse return ParseError.BadEdge;
+        const to = o.get("to") orelse return ParseError.BadEdge;
+        if (from != .object or to != .object) return ParseError.BadEdge;
+        const fe = try parseEndpoint(a, from.object);
+        const to_node_v = to.object.get("node") orelse return ParseError.BadEdge;
+        const to_node = jsonIntId(to_node_v) orelse return ParseError.BadEdge;
+        try out.append(a, .{
+            .from_node = fe.node,
+            .from_pin = fe.pin,
+            .to_node = to_node,
+        });
+    }
+    return out.toOwnedSlice(a);
+}
+
+/// Parse the top-level `comments` array (labelle-gui#188). Each entry is
+/// `{ "text": "...", "x": N, "y": N, "w": N, "h": N, "color"?: N }`. `text`
+/// defaults to empty; the geometry fields fall back to the `Comment`
+/// defaults when absent; `color` is an optional packed `0xRRGGBBAA`.
+fn parseComments(a: std.mem.Allocator, arr: std.json.Array) ![]Comment {
+    var out: std.ArrayList(Comment) = .empty;
+    for (arr.items) |item| {
+        if (item != .object) return ParseError.BadSchema;
+        const o = item.object;
+        var c: Comment = .{};
+        if (o.get("text")) |t| {
+            if (t != .string) return ParseError.BadSchema;
+            c.text = try a.dupe(u8, t.string);
+        }
+        if (o.get("x")) |v| c.x = jsonNumberAsF32(v) orelse return ParseError.BadSchema;
+        if (o.get("y")) |v| c.y = jsonNumberAsF32(v) orelse return ParseError.BadSchema;
+        if (o.get("w")) |v| c.w = jsonNumberAsF32(v) orelse return ParseError.BadSchema;
+        if (o.get("h")) |v| c.h = jsonNumberAsF32(v) orelse return ParseError.BadSchema;
+        if (o.get("color")) |v| {
+            if (v == .null) {
+                c.color = null;
+            } else {
+                c.color = jsonIntId(v) orelse return ParseError.BadSchema;
+            }
+        }
+        // Stable editor id (labelle-gui#188). Absent / `0` → "unassigned";
+        // the caller fills it in on load so pre-id files stay compatible.
+        if (o.get("id")) |v| c.id = jsonIntId(v) orelse return ParseError.BadSchema;
+        try out.append(a, c);
+    }
+    return out.toOwnedSlice(a);
+}
+
 /// Read a JSON number expected to be a non-negative `u32` node id.
 /// Accepts a plain integer, and also a float (or `number_string`) that
 /// has no fractional part — hand-authored files and exporters often
@@ -1306,10 +1561,21 @@ pub fn render(child_allocator: std.mem.Allocator, doc: FlowDoc) ![]u8 {
     }
 
     // edges
+    //
+    // The `edges` block carries a trailing comma only when an `exec_edges`
+    // block follows it — emitted (below) only when non-empty so
+    // pre-control-flow files round-trip byte-for-byte. This mirrors
+    // flow-codegen's writer (`renderFlowJsonc` → the `flow.exec_edges.len
+    // == 0` branch).
+    const has_exec = doc.exec_edges.len > 0;
+    const has_comments = doc.comments.len > 0;
+    // `edges` keeps a trailing comma when *any* block follows it; `exec_edges`
+    // keeps one only when `comments` follows.
+    const edges_trailer: []const u8 = if (has_exec or has_comments) "],\n" else "]\n";
     try out.appendSlice(a, indent_unit);
     try out.appendSlice(a, "\"edges\": [");
     if (doc.edges.len == 0) {
-        try out.appendSlice(a, "]\n");
+        try out.appendSlice(a, edges_trailer);
     } else {
         try out.append(a, '\n');
         for (doc.edges, 0..) |e, i| {
@@ -1323,11 +1589,85 @@ pub fn render(child_allocator: std.mem.Allocator, doc: FlowDoc) ![]u8 {
             try out.append(a, '\n');
         }
         try out.appendSlice(a, indent_unit);
+        try out.appendSlice(a, edges_trailer);
+    }
+
+    // exec_edges (flow-codegen#8, #21) — control-flow edges. Emitted only
+    // when non-empty, deterministically sorted to match flow-codegen's
+    // `lessThanExecEdge` (by source node id, then exec pin lexically —
+    // `else` < `then` — then target node) so editor re-saves stay
+    // diff-clean and byte-compatible with codegen's own writer. Each entry
+    // is `{ "from": { "node": N, "pin": "<pin>" }, "to": { "node": M } }`
+    // (bare target node ref, no `pin`).
+    if (has_exec) {
+        const sorted = try a.dupe(ExecEdge, doc.exec_edges);
+        defer a.free(sorted);
+        std.mem.sort(ExecEdge, sorted, {}, execEdgeLessThan);
+
+        try out.appendSlice(a, indent_unit);
+        try out.appendSlice(a, "\"exec_edges\": [\n");
+        for (sorted, 0..) |x, i| {
+            try out.appendSlice(a, indent_unit ** 2);
+            try out.print(a, "{{ \"from\": {{ \"node\": {d}, \"pin\": ", .{x.from_node});
+            try writeJsonString(a, &out, x.from_pin);
+            try out.print(a, " }}, \"to\": {{ \"node\": {d} }} }}", .{x.to_node});
+            if (i + 1 < sorted.len) try out.append(a, ',');
+            try out.append(a, '\n');
+        }
+        try out.appendSlice(a, indent_unit);
+        try out.appendSlice(a, if (has_comments) "],\n" else "]\n");
+    }
+
+    // comments (labelle-gui#188) — editor-only comment / group frames.
+    // Emitted only when non-empty, in insertion order (the editor appends
+    // new frames at the end, so a re-save is diff-clean). Each entry is
+    // `{ "text": "...", "x": N, "y": N, "w": N, "h": N }` plus an optional
+    // `"color"` packed `0xRRGGBBAA`. flow-codegen ignores this key.
+    if (has_comments) {
+        try out.appendSlice(a, indent_unit);
+        try out.appendSlice(a, "\"comments\": [\n");
+        for (doc.comments, 0..) |c, i| {
+            try out.appendSlice(a, indent_unit ** 2);
+            try out.appendSlice(a, "{ \"text\": ");
+            try writeJsonString(a, &out, c.text);
+            try out.appendSlice(a, ", \"x\": ");
+            try writeCoord(a, &out, c.x);
+            try out.appendSlice(a, ", \"y\": ");
+            try writeCoord(a, &out, c.y);
+            try out.appendSlice(a, ", \"w\": ");
+            try writeCoord(a, &out, c.w);
+            try out.appendSlice(a, ", \"h\": ");
+            try writeCoord(a, &out, c.h);
+            if (c.color) |col| {
+                try out.print(a, ", \"color\": {d}", .{col});
+            }
+            // Stable editor id (labelle-gui#188). Emitted only when
+            // assigned (`!= 0`) so a hand-authored file with no ids still
+            // round-trips identically until the editor touches it.
+            if (c.id != 0) {
+                try out.print(a, ", \"id\": {d}", .{c.id});
+            }
+            try out.appendSlice(a, " }");
+            if (i + 1 < doc.comments.len) try out.append(a, ',');
+            try out.append(a, '\n');
+        }
+        try out.appendSlice(a, indent_unit);
         try out.appendSlice(a, "]\n");
     }
 
     try out.appendSlice(a, "}\n");
     return out.toOwnedSlice(a);
+}
+
+/// Deterministic order for exec edges (flow-codegen#8) — by source node
+/// id, then exec pin lexically (`else` < `then`; `body` is the loops'
+/// only pin), then target node. Mirrors flow-codegen's `lessThanExecEdge`
+/// so editor re-saves stay byte-compatible with codegen's writer.
+fn execEdgeLessThan(_: void, x: ExecEdge, y: ExecEdge) bool {
+    if (x.from_node != y.from_node) return x.from_node < y.from_node;
+    const fp = std.mem.order(u8, x.from_pin, y.from_pin);
+    if (fp != .eq) return fp == .lt;
+    return x.to_node < y.to_node;
 }
 
 fn renderNode(a: std.mem.Allocator, out: *std.ArrayList(u8), n: Node) !void {
@@ -1611,6 +1951,329 @@ test "empty graph round-trips" {
     const text = try render(std.testing.allocator, doc);
     defer std.testing.allocator.free(text);
 
+    var doc2 = try parse(std.testing.allocator, text);
+    defer doc2.deinit();
+    const text2 = try render(std.testing.allocator, doc2);
+    defer std.testing.allocator.free(text2);
+    try std.testing.expectEqualStrings(text, text2);
+}
+
+test "exec_edges round-trip preserves a Branch's then/else control flow" {
+    // A Branch flow: `cond` is a data edge into node 4; `then`/`else` are
+    // exec edges (flow-codegen#8). Loading then saving must NOT drop the
+    // `exec_edges` block — doing so silently corrupts the control flow.
+    const src =
+        \\{
+        \\  "event": { "type": "OnUpdate" },
+        \\  "nodes": [
+        \\    { "id": 1, "type": "Literal", "pos": [0, 0] },
+        \\    { "id": 4, "type": "Branch", "pos": [5, 0] },
+        \\    { "id": 6, "type": "Print", "pos": [10, 0] },
+        \\    { "id": 7, "type": "Print", "pos": [10, 5] }
+        \\  ],
+        \\  "edges": [
+        \\    { "from": { "node": 1, "pin": "value" }, "to": { "node": 4, "pin": "cond" } }
+        \\  ],
+        \\  "exec_edges": [
+        \\    { "from": { "node": 4, "pin": "then" }, "to": { "node": 6 } },
+        \\    { "from": { "node": 4, "pin": "else" }, "to": { "node": 7 } }
+        \\  ]
+        \\}
+    ;
+    var doc = try parse(std.testing.allocator, src);
+    defer doc.deinit();
+
+    try std.testing.expectEqual(@as(usize, 2), doc.exec_edges.len);
+    // Parsed in source order (sorting happens at render time).
+    try std.testing.expectEqual(@as(u32, 4), doc.exec_edges[0].from_node);
+    try std.testing.expectEqualStrings("then", doc.exec_edges[0].from_pin);
+    try std.testing.expectEqual(@as(u32, 6), doc.exec_edges[0].to_node);
+    try std.testing.expectEqual(@as(u32, 4), doc.exec_edges[1].from_node);
+    try std.testing.expectEqualStrings("else", doc.exec_edges[1].from_pin);
+    try std.testing.expectEqual(@as(u32, 7), doc.exec_edges[1].to_node);
+
+    const text = try render(std.testing.allocator, doc);
+    defer std.testing.allocator.free(text);
+
+    // The writer must emit the `exec_edges` block, deterministically
+    // sorted (`else` < `then`) to match flow-codegen's `lessThanExecEdge`,
+    // with `to` as a bare node ref (no `pin`).
+    const expected =
+        \\  "exec_edges": [
+        \\    { "from": { "node": 4, "pin": "else" }, "to": { "node": 7 } },
+        \\    { "from": { "node": 4, "pin": "then" }, "to": { "node": 6 } }
+        \\  ]
+    ;
+    try std.testing.expect(std.mem.indexOf(u8, text, expected) != null);
+
+    // Round-trip stability: re-parse + re-render is byte-identical, and
+    // the entries survive unchanged.
+    var doc2 = try parse(std.testing.allocator, text);
+    defer doc2.deinit();
+    try std.testing.expectEqual(@as(usize, 2), doc2.exec_edges.len);
+    const text2 = try render(std.testing.allocator, doc2);
+    defer std.testing.allocator.free(text2);
+    try std.testing.expectEqualStrings(text, text2);
+}
+
+test "exec_edges sort is stable across unsorted input (body + then/else)" {
+    // Deliberately out-of-order input — the writer sorts by from_node,
+    // then pin lexically, then to_node (matching flow-codegen).
+    const src =
+        \\{
+        \\  "nodes": [
+        \\    { "id": 2, "type": "ForRange", "pos": [0, 0] },
+        \\    { "id": 5, "type": "Branch", "pos": [0, 0] }
+        \\  ],
+        \\  "edges": [],
+        \\  "exec_edges": [
+        \\    { "from": { "node": 5, "pin": "then" }, "to": { "node": 9 } },
+        \\    { "from": { "node": 2, "pin": "body" }, "to": { "node": 8 } },
+        \\    { "from": { "node": 5, "pin": "else" }, "to": { "node": 3 } }
+        \\  ]
+        \\}
+    ;
+    var doc = try parse(std.testing.allocator, src);
+    defer doc.deinit();
+    const text = try render(std.testing.allocator, doc);
+    defer std.testing.allocator.free(text);
+
+    const expected =
+        \\  "exec_edges": [
+        \\    { "from": { "node": 2, "pin": "body" }, "to": { "node": 8 } },
+        \\    { "from": { "node": 5, "pin": "else" }, "to": { "node": 3 } },
+        \\    { "from": { "node": 5, "pin": "then" }, "to": { "node": 9 } }
+        \\  ]
+    ;
+    try std.testing.expect(std.mem.indexOf(u8, text, expected) != null);
+}
+
+test "absence of exec_edges is preserved (no key emitted)" {
+    // A flow with no control-flow nodes must NOT gain an `exec_edges`
+    // key — pre-control-flow files round-trip byte-for-byte, and the
+    // `edges` block keeps its no-trailing-comma close.
+    const src =
+        \\{ "event": { "type": "OnCreate" }, "nodes": [], "edges": [] }
+    ;
+    var doc = try parse(std.testing.allocator, src);
+    defer doc.deinit();
+    try std.testing.expectEqual(@as(usize, 0), doc.exec_edges.len);
+    const text = try render(std.testing.allocator, doc);
+    defer std.testing.allocator.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "exec_edges") == null);
+    // `edges` closes with `]` (no trailing comma) when no exec block follows.
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"edges\": []\n") != null);
+}
+
+test "a programmatically-added exec edge renders back out (author round-trip)" {
+    // Drag-authoring an exec edge (labelle-gui#196) appends an
+    // `ExecEdge` to `doc.exec_edges`; the writer must then emit it just
+    // like a hand-authored / codegen-emitted one. Build a Branch flow
+    // with no exec edges, add one on the doc arena (as `appendExecEdge`
+    // does), and assert it renders and re-parses cleanly.
+    const src =
+        \\{
+        \\  "event": { "type": "OnUpdate" },
+        \\  "nodes": [
+        \\    { "id": 4, "type": "Branch", "pos": [0, 0] },
+        \\    { "id": 6, "type": "Print", "pos": [10, 0] }
+        \\  ],
+        \\  "edges": []
+        \\}
+    ;
+    var doc = try parse(std.testing.allocator, src);
+    defer doc.deinit();
+    try std.testing.expectEqual(@as(usize, 0), doc.exec_edges.len);
+
+    // Add Branch(4).then -> 6 on the doc's own arena, mirroring the
+    // editor's author path.
+    const a = doc.arena.allocator();
+    const added = try a.alloc(ExecEdge, 1);
+    added[0] = .{ .from_node = 4, .from_pin = try a.dupe(u8, "then"), .to_node = 6 };
+    doc.exec_edges = added;
+
+    const text = try render(std.testing.allocator, doc);
+    defer std.testing.allocator.free(text);
+
+    // The writer emits the block with `to` as a bare node ref (no pin).
+    const expected =
+        \\  "exec_edges": [
+        \\    { "from": { "node": 4, "pin": "then" }, "to": { "node": 6 } }
+        \\  ]
+    ;
+    try std.testing.expect(std.mem.indexOf(u8, text, expected) != null);
+
+    // Re-parsing the rendered text recovers the authored edge unchanged.
+    var doc2 = try parse(std.testing.allocator, text);
+    defer doc2.deinit();
+    try std.testing.expectEqual(@as(usize, 1), doc2.exec_edges.len);
+    try std.testing.expectEqual(@as(u32, 4), doc2.exec_edges[0].from_node);
+    try std.testing.expectEqualStrings("then", doc2.exec_edges[0].from_pin);
+    try std.testing.expectEqual(@as(u32, 6), doc2.exec_edges[0].to_node);
+}
+
+test "exec_edges parser rejects malformed entries" {
+    // Non-array exec_edges.
+    try std.testing.expectError(ParseError.BadSchema, parse(std.testing.allocator,
+        \\{ "nodes": [], "edges": [], "exec_edges": {} }
+    ));
+    // Missing `to`.
+    try std.testing.expectError(ParseError.BadEdge, parse(std.testing.allocator,
+        \\{ "nodes": [], "edges": [], "exec_edges": [ { "from": { "node": 1, "pin": "then" } } ] }
+    ));
+    // `from` missing pin.
+    try std.testing.expectError(ParseError.BadEdge, parse(std.testing.allocator,
+        \\{ "nodes": [], "edges": [], "exec_edges": [ { "from": { "node": 1 }, "to": { "node": 2 } } ] }
+    ));
+    // `to` missing node.
+    try std.testing.expectError(ParseError.BadEdge, parse(std.testing.allocator,
+        \\{ "nodes": [], "edges": [], "exec_edges": [ { "from": { "node": 1, "pin": "then" }, "to": {} } ] }
+    ));
+}
+
+test "comments round-trip preserves editor-only frames" {
+    // A flow carrying a top-level `comments` block (labelle-gui#188) must
+    // round-trip it — a save that drops comments loses the user's
+    // annotations. The block is editor metadata; flow-codegen ignores it.
+    const src =
+        \\{
+        \\  "event": { "type": "OnCreate" },
+        \\  "nodes": [],
+        \\  "edges": [],
+        \\  "comments": [
+        \\    { "text": "spawn logic", "x": 40, "y": 40, "w": 220, "h": 140 },
+        \\    { "text": "cleanup", "x": 300, "y": 80, "w": 180, "h": 100, "color": 4278190335 }
+        \\  ]
+        \\}
+    ;
+    var doc = try parse(std.testing.allocator, src);
+    defer doc.deinit();
+
+    try std.testing.expectEqual(@as(usize, 2), doc.comments.len);
+    try std.testing.expectEqualStrings("spawn logic", doc.comments[0].text);
+    try std.testing.expectEqual(@as(f32, 40), doc.comments[0].x);
+    try std.testing.expectEqual(@as(f32, 40), doc.comments[0].y);
+    try std.testing.expectEqual(@as(f32, 220), doc.comments[0].w);
+    try std.testing.expectEqual(@as(f32, 140), doc.comments[0].h);
+    try std.testing.expectEqual(@as(?u32, null), doc.comments[0].color);
+    try std.testing.expectEqualStrings("cleanup", doc.comments[1].text);
+    try std.testing.expectEqual(@as(?u32, 4278190335), doc.comments[1].color);
+    // The source carried no `id`s, so the loader assigned fresh ones in
+    // order (labelle-gui#188) — the editor needs a stable per-frame key.
+    try std.testing.expectEqual(@as(u32, 1), doc.comments[0].id);
+    try std.testing.expectEqual(@as(u32, 2), doc.comments[1].id);
+
+    const text = try render(std.testing.allocator, doc);
+    defer std.testing.allocator.free(text);
+
+    // The writer emits the block in insertion order, geometry as bare
+    // integers, with `color` only on the entry that carries one and the
+    // load-assigned `id` last.
+    const expected =
+        \\  "comments": [
+        \\    { "text": "spawn logic", "x": 40, "y": 40, "w": 220, "h": 140, "id": 1 },
+        \\    { "text": "cleanup", "x": 300, "y": 80, "w": 180, "h": 100, "color": 4278190335, "id": 2 }
+        \\  ]
+    ;
+    try std.testing.expect(std.mem.indexOf(u8, text, expected) != null);
+
+    // Round-trip stability: re-parse + re-render is byte-identical and the
+    // frames survive unchanged.
+    var doc2 = try parse(std.testing.allocator, text);
+    defer doc2.deinit();
+    try std.testing.expectEqual(@as(usize, 2), doc2.comments.len);
+    const text2 = try render(std.testing.allocator, doc2);
+    defer std.testing.allocator.free(text2);
+    try std.testing.expectEqualStrings(text, text2);
+}
+
+test "absence of comments is preserved (no key emitted)" {
+    // A flow with no comment frames must NOT gain a `comments` key —
+    // pre-comment files round-trip byte-for-byte. Absence in the source
+    // is indistinguishable from `"comments": []`.
+    const src =
+        \\{ "event": { "type": "OnCreate" }, "nodes": [], "edges": [] }
+    ;
+    var doc = try parse(std.testing.allocator, src);
+    defer doc.deinit();
+    try std.testing.expectEqual(@as(usize, 0), doc.comments.len);
+    const text = try render(std.testing.allocator, doc);
+    defer std.testing.allocator.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "comments") == null);
+    // `edges` keeps its no-trailing-comma close when no block follows.
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"edges\": []\n") != null);
+}
+
+test "comments coexist with exec_edges (both blocks, correct commas)" {
+    // When a flow carries both an `exec_edges` block and a `comments`
+    // block, `edges` and `exec_edges` each need a trailing comma so the
+    // JSON stays well-formed. Assert the full byte-stable round-trip.
+    const src =
+        \\{
+        \\  "nodes": [
+        \\    { "id": 4, "type": "Branch", "pos": [0, 0] },
+        \\    { "id": 6, "type": "Print", "pos": [10, 0] }
+        \\  ],
+        \\  "edges": [],
+        \\  "exec_edges": [
+        \\    { "from": { "node": 4, "pin": "then" }, "to": { "node": 6 } }
+        \\  ],
+        \\  "comments": [
+        \\    { "text": "note", "x": 0, "y": 0, "w": 200, "h": 120 }
+        \\  ]
+        \\}
+    ;
+    var doc = try parse(std.testing.allocator, src);
+    defer doc.deinit();
+    try std.testing.expectEqual(@as(usize, 1), doc.exec_edges.len);
+    try std.testing.expectEqual(@as(usize, 1), doc.comments.len);
+
+    const text = try render(std.testing.allocator, doc);
+    defer std.testing.allocator.free(text);
+    // `exec_edges` closes with a trailing comma because `comments` follows.
+    try std.testing.expect(std.mem.indexOf(u8, text, "} }\n  ],\n  \"comments\"") != null);
+
+    var doc2 = try parse(std.testing.allocator, text);
+    defer doc2.deinit();
+    const text2 = try render(std.testing.allocator, doc2);
+    defer std.testing.allocator.free(text2);
+    try std.testing.expectEqualStrings(text, text2);
+}
+
+test "comments parser rejects malformed entries" {
+    // Non-array comments.
+    try std.testing.expectError(ParseError.BadSchema, parse(std.testing.allocator,
+        \\{ "nodes": [], "edges": [], "comments": {} }
+    ));
+    // A non-object entry.
+    try std.testing.expectError(ParseError.BadSchema, parse(std.testing.allocator,
+        \\{ "nodes": [], "edges": [], "comments": [ 1 ] }
+    ));
+    // A non-string `text`.
+    try std.testing.expectError(ParseError.BadSchema, parse(std.testing.allocator,
+        \\{ "nodes": [], "edges": [], "comments": [ { "text": 5 } ] }
+    ));
+    // A non-number geometry field.
+    try std.testing.expectError(ParseError.BadSchema, parse(std.testing.allocator,
+        \\{ "nodes": [], "edges": [], "comments": [ { "x": "nope" } ] }
+    ));
+}
+
+test "comments with all defaults round-trip (sparse entry)" {
+    // A comment entry may omit any field — `text` defaults empty, geometry
+    // to the `Comment` defaults. The writer still emits a complete entry,
+    // and a re-parse is byte-stable.
+    const src =
+        \\{ "nodes": [], "edges": [], "comments": [ {} ] }
+    ;
+    var doc = try parse(std.testing.allocator, src);
+    defer doc.deinit();
+    try std.testing.expectEqual(@as(usize, 1), doc.comments.len);
+    try std.testing.expectEqualStrings("", doc.comments[0].text);
+    try std.testing.expectEqual(@as(f32, 200), doc.comments[0].w);
+
+    const text = try render(std.testing.allocator, doc);
+    defer std.testing.allocator.free(text);
     var doc2 = try parse(std.testing.allocator, text);
     defer doc2.deinit();
     const text2 = try render(std.testing.allocator, doc2);

@@ -17,6 +17,7 @@ const flow_doc = @import("modules/flow_doc.zig");
 const flow_cycle = @import("flow_cycle.zig");
 const event_catalog = @import("flow_event_catalog.zig");
 const node_catalog = @import("flow_node_catalog.zig");
+const hierarchy = @import("modules/hierarchy.zig");
 
 // Reference the node catalog at file scope so its module-level
 // `test "…"` blocks become reachable from the test root and are
@@ -38,6 +39,15 @@ const test_fixtures = @import("test_fixtures.zig");
 const dnd = @import("modules/dnd.zig");
 const prefab_index = @import("prefab_index.zig");
 const splitter = @import("modules/splitter.zig");
+const ui_kit = @import("ui_kit/mod.zig");
+
+// The in-game UI kit (issue #214) is pure-Zig with `test` blocks in each of
+// its subsystem files. `mod.zig` re-exports them and this comptime reference
+// pulls the whole set into `builtin.test_functions` — same discovery trick as
+// `node_catalog` above.
+comptime {
+    _ = ui_kit;
+}
 
 /// Wall-clock seconds since the Unix epoch; replacement for the
 /// `std.time.timestamp` helper removed in Zig 0.16. Used only to
@@ -89,9 +99,9 @@ test "tests:beforeAll" {
 }
 
 pub const ProjectConfigTests = struct {
-    test "defaults to raylib backend" {
+    test "defaults to bgfx backend" {
         const cfg = project.ProjectConfig{ .name = "test" };
-        try expect.equal(cfg.backend, .raylib);
+        try expect.equal(cfg.backend, .bgfx);
     }
 
     test "defaults to zig_ecs" {
@@ -1581,6 +1591,299 @@ pub const SceneIoTests = struct {
         try expect.toBeTrue(std.mem.indexOf(u8, text, "\"include\":") != null);
         try expect.toBeTrue(std.mem.indexOf(u8, text, "\"meta\":") != null);
     }
+
+    // ─── #143 Phase 5: Entity.children persistence ────────────────────
+    //
+    // Stamped prefab children must survive a load → save round-trip on
+    // scene entities, with both modeled positions and unmodeled
+    // per-child components (extras) intact. Inputs use the legacy/#560
+    // shape — the parser dispatches to that path and emits bundle
+    // output, so the round-trip also exercises the bundle writer's
+    // `children` block.
+
+    test "parseScene reads an entity's children array" {
+        const allocator = std.testing.allocator;
+        const src =
+            \\{
+            \\    "name": "stamps",
+            \\    "entities": [
+            \\        {
+            \\            "prefab": "canteen",
+            \\            "components": { "Position": { "x": 100, "y": 50 } },
+            \\            "children": [
+            \\                { "prefab": "canteen_seat", "components": { "Position": { "x": 12, "y": 0 } } },
+            \\                { "prefab": "canteen_seat", "components": { "Position": { "x": 24, "y": 0 } } }
+            \\            ]
+            \\        }
+            \\    ]
+            \\}
+        ;
+        var loaded = try scene_io.parseScene(allocator, src);
+        defer loaded.deinit();
+
+        try expect.equal(loaded.scene.entities.len, 1);
+        const root = loaded.scene.entities[0];
+        try expect.equal(root.children.len, 2);
+        try expect.toBeTrue(std.mem.eql(u8, root.children[0].prefab.?, "canteen_seat"));
+        try expect.equal(root.children[0].position.?.x, 12);
+        try expect.equal(root.children[1].position.?.x, 24);
+    }
+
+    test "parseScene leaves children empty when the entity has none" {
+        // Regression guard: pre-Phase-5 scenes (no `children:` key) must
+        // continue to parse with `entities[i].children == &.{}`. The
+        // writer's `if (e.children.len > 0)` branch then skips emission,
+        // so no behavioral or on-disk shape change for existing scenes.
+        const allocator = std.testing.allocator;
+        const src =
+            \\{
+            \\    "name": "legacy",
+            \\    "entities": [
+            \\        { "prefab": "coin", "components": { "Position": { "x": 0, "y": 0 } } }
+            \\    ]
+            \\}
+        ;
+        var loaded = try scene_io.parseScene(allocator, src);
+        defer loaded.deinit();
+
+        try expect.equal(loaded.scene.entities[0].children.len, 0);
+        try expect.equal(loaded.scene.entities[0].children_extras.len, 0);
+    }
+
+    test "renderSceneJsonc skips children block when entity has no children" {
+        // Same regression guard from the writer side: a parsed-then-rendered
+        // legacy scene must NOT gain a `"children":` substring.
+        const allocator = std.testing.allocator;
+        const src =
+            \\{
+            \\    "name": "legacy",
+            \\    "entities": [
+            \\        { "prefab": "coin", "components": { "Position": { "x": 0, "y": 0 } } }
+            \\    ]
+            \\}
+        ;
+        var loaded = try scene_io.parseScene(allocator, src);
+        defer loaded.deinit();
+
+        const text = try scene_io.renderSceneJsonc(allocator, loaded);
+        defer allocator.free(text);
+        try expect.toBeTrue(std.mem.indexOf(u8, text, "\"children\"") == null);
+    }
+
+    test "renderSceneJsonc emits children block when entity has children" {
+        // Round-trip: parse → write → assert each child's prefab name
+        // and Position survive into the rendered text.
+        const allocator = std.testing.allocator;
+        const src =
+            \\{
+            \\    "name": "stamps",
+            \\    "entities": [
+            \\        {
+            \\            "prefab": "canteen",
+            \\            "components": { "Position": { "x": 100, "y": 50 } },
+            \\            "children": [
+            \\                { "prefab": "canteen_seat", "components": { "Position": { "x": 12, "y": 0 } } },
+            \\                { "prefab": "canteen_seat", "components": { "Position": { "x": 24, "y": 0 } } }
+            \\            ]
+            \\        }
+            \\    ]
+            \\}
+        ;
+        var loaded = try scene_io.parseScene(allocator, src);
+        defer loaded.deinit();
+
+        const text = try scene_io.renderSceneJsonc(allocator, loaded);
+        defer allocator.free(text);
+        try expect.toBeTrue(std.mem.indexOf(u8, text, "\"children\":") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text, "\"canteen_seat\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text, "\"x\": 12") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text, "\"x\": 24") != null);
+    }
+
+    test "children round-trip via parseScene → renderSceneJsonc → parseScene" {
+        // Double-pass: render the loaded scene, parse it back, assert
+        // the in-memory shape matches. This is the test that catches
+        // writer↔parser drift end-to-end.
+        const allocator = std.testing.allocator;
+        const src =
+            \\{
+            \\    "name": "stamps",
+            \\    "entities": [
+            \\        {
+            \\            "prefab": "canteen",
+            \\            "components": { "Position": { "x": 100, "y": 50 } },
+            \\            "children": [
+            \\                { "prefab": "canteen_seat", "components": { "Position": { "x": 12, "y": 0 } } }
+            \\            ]
+            \\        }
+            \\    ]
+            \\}
+        ;
+        var first = try scene_io.parseScene(allocator, src);
+        defer first.deinit();
+        const text = try scene_io.renderSceneJsonc(allocator, first);
+        defer allocator.free(text);
+
+        var second = try scene_io.parseScene(allocator, text);
+        defer second.deinit();
+        try expect.equal(second.scene.entities.len, 1);
+        try expect.equal(second.scene.entities[0].children.len, 1);
+        try expect.toBeTrue(std.mem.eql(u8, second.scene.entities[0].children[0].prefab.?, "canteen_seat"));
+        try expect.equal(second.scene.entities[0].children[0].position.?.x, 12);
+    }
+
+    test "children_extras preserve unmodeled per-child components verbatim" {
+        // Stamped children may carry custom components the gui doesn't
+        // model (e.g. Coin, Spin). Those must ride along through parse
+        // → write so saving never silently drops fields. Mirrors the
+        // entity-level extras contract.
+        const allocator = std.testing.allocator;
+        const src =
+            \\{
+            \\    "name": "stamps",
+            \\    "entities": [
+            \\        {
+            \\            "prefab": "root",
+            \\            "children": [
+            \\                { "components": { "Position": { "x": 5, "y": 7 }, "Coin": { "value": 10 } } }
+            \\            ]
+            \\        }
+            \\    ]
+            \\}
+        ;
+        var loaded = try scene_io.parseScene(allocator, src);
+        defer loaded.deinit();
+
+        const root = loaded.scene.entities[0];
+        try expect.equal(root.children_extras.len, 1);
+        try expect.equal(root.children_extras[0].len, 1);
+        try expect.toBeTrue(std.mem.eql(u8, root.children_extras[0][0].name, "Coin"));
+
+        const text = try scene_io.renderSceneJsonc(allocator, loaded);
+        defer allocator.free(text);
+        try expect.toBeTrue(std.mem.indexOf(u8, text, "\"Coin\":") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text, "\"value\": 10") != null);
+    }
+
+    test "entities without children get empty children_extras slots" {
+        // Per-entity extras-array must stay parallel to entities even
+        // when some entities have no children. Mixed scene: entity 0
+        // bare, entity 1 with children. Parser must produce
+        // children_extras of len 0 for entity 0 and len 1 for entity 1.
+        const allocator = std.testing.allocator;
+        const src =
+            \\{
+            \\    "name": "mixed",
+            \\    "entities": [
+            \\        { "prefab": "bare", "components": { "Position": { "x": 0, "y": 0 } } },
+            \\        {
+            \\            "prefab": "with_kids",
+            \\            "children": [
+            \\                { "prefab": "kid", "components": { "Position": { "x": 1, "y": 1 } } }
+            \\            ]
+            \\        }
+            \\    ]
+            \\}
+        ;
+        var loaded = try scene_io.parseScene(allocator, src);
+        defer loaded.deinit();
+
+        try expect.equal(loaded.scene.entities[0].children.len, 0);
+        try expect.equal(loaded.scene.entities[0].children_extras.len, 0);
+        try expect.equal(loaded.scene.entities[1].children.len, 1);
+        try expect.equal(loaded.scene.entities[1].children_extras.len, 1);
+    }
+};
+
+pub const HierarchyTests = struct {
+    // Filter logic lives in `modules/hierarchy.zig` as pure helpers
+    // (no imgui draw context) so the search/label code is testable
+    // without standing up a GUI. The panel render itself stays
+    // unit-untested; gui-test covers it via TE.
+
+    test "matchesFilter case-insensitive substring" {
+        try expect.toBeTrue(hierarchy.matchesFilter("Canteen", "cant"));
+        try expect.toBeTrue(hierarchy.matchesFilter("CANTEEN", "een"));
+        try expect.toBeTrue(hierarchy.matchesFilter("workstation_drill", "DRIL"));
+    }
+
+    test "matchesFilter rejects non-matching needle" {
+        try expect.toBeFalse(hierarchy.matchesFilter("canteen", "fitness"));
+    }
+
+    test "matchesFilter empty needle matches everything" {
+        try expect.toBeTrue(hierarchy.matchesFilter("anything", ""));
+    }
+
+    test "matchesFilter rejects needle longer than haystack" {
+        try expect.toBeFalse(hierarchy.matchesFilter("ab", "abc"));
+    }
+
+    test "firstCommentLine strips marker and surrounding whitespace" {
+        try expect.toBeTrue(std.mem.eql(u8, hierarchy.firstCommentLine("// first\n// second"), "first"));
+        try expect.toBeTrue(std.mem.eql(u8, hierarchy.firstCommentLine("//   note  \n"), "note"));
+    }
+
+    test "firstCommentLine returns empty for whitespace-only or empty input" {
+        try expect.toBeTrue(hierarchy.firstCommentLine("\n\n").len == 0);
+        try expect.toBeTrue(hierarchy.firstCommentLine("").len == 0);
+    }
+
+    test "firstCommentLine caps the returned slice at hint_cap_bytes" {
+        // A line `hint_cap_bytes + 10` long should be truncated to
+        // exactly the cap.
+        const long = "//" ++ ("a" ** (hierarchy.hint_cap_bytes + 10));
+        try expect.equal(hierarchy.firstCommentLine(long).len, hierarchy.hint_cap_bytes);
+    }
+
+    test "firstCommentLine truncates UTF-8 cleanly at codepoint boundary" {
+        // A 3-byte codepoint (`€` = 0xE2 0x82 0xAC) crossing byte 60
+        // would otherwise leave invalid UTF-8. Layout: 58 'a's + '€'
+        // (3 bytes) → 61 bytes total. Byte 60 is the middle continuation
+        // byte of `€`, so the walk-back must drop the whole codepoint.
+        const text = "//" ++ ("a" ** 58) ++ "€" ++ "tail";
+        const got = hierarchy.firstCommentLine(text);
+        try expect.equal(got.len, 58);
+        // Last byte must not be a UTF-8 continuation byte (top bits 10xx).
+        try expect.toBeTrue((got[got.len - 1] & 0xC0) != 0x80);
+    }
+
+    test "entityMatchesFilter matches prefab name" {
+        var e: scene_io.Entity = .{ .prefab = "rabbit" };
+        try expect.toBeTrue(hierarchy.entityMatchesFilter(&e, "rab"));
+        try expect.toBeTrue(hierarchy.entityMatchesFilter(&e, "BIT"));
+        try expect.toBeFalse(hierarchy.entityMatchesFilter(&e, "wolf"));
+    }
+
+    test "entityMatchesFilter empty filter matches everything" {
+        const e: scene_io.Entity = .{ .prefab = "any" };
+        try expect.toBeTrue(hierarchy.entityMatchesFilter(&e, ""));
+    }
+
+    test "entityMatchesFilter does NOT search the index prefix" {
+        // The row's display label is `#N <name>`, but typing `5` must
+        // not narrow to every #5/#15/#25 row — only rows whose actual
+        // name or comment hint contains `5`. The predicate operates
+        // on the entity, not the rendered label, so the index can't
+        // bleed in.
+        const e: scene_io.Entity = .{ .prefab = "rabbit" };
+        try expect.toBeFalse(hierarchy.entityMatchesFilter(&e, "5"));
+        try expect.toBeFalse(hierarchy.entityMatchesFilter(&e, "#"));
+    }
+
+    test "entityMatchesFilter matches the comment hint" {
+        var e: scene_io.Entity = .{ .prefab = "wall" };
+        const note = "// Building exterior";
+        @memcpy(e.comment[0..note.len], note);
+        try expect.toBeTrue(hierarchy.entityMatchesFilter(&e, "exterior"));
+        try expect.toBeTrue(hierarchy.entityMatchesFilter(&e, "BUILDING"));
+    }
+
+    test "entityMatchesFilter falls back to `(inline)` when prefab is null" {
+        const e: scene_io.Entity = .{};
+        try expect.toBeTrue(hierarchy.entityMatchesFilter(&e, "inline"));
+        try expect.toBeTrue(hierarchy.entityMatchesFilter(&e, "INLINE"));
+    }
 };
 
 pub const AtlasJsonTests = struct {
@@ -2034,7 +2337,7 @@ pub const ProjectFileTests = struct {
         defer allocator.free(content);
 
         try expect.toBeTrue(std.mem.indexOf(u8, content, ".name = \"test_project\"") != null);
-        try expect.toBeTrue(std.mem.indexOf(u8, content, ".backend = .raylib") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, ".backend = .bgfx") != null);
         try expect.toBeTrue(std.mem.indexOf(u8, content, ".ecs = .zig_ecs") != null);
         try expect.toBeTrue(std.mem.indexOf(u8, content, ".initial_scene = \"main\"") != null);
     }
@@ -2149,7 +2452,7 @@ pub const ProjectFileTests = struct {
             .title = "Factory Overrides",
             .width = 1920,
             .height = 1080,
-            .backend = .sokol,
+            .backend = .wgpu,
             .initial_scene = "splash",
             .engine_version = "1.36.0",
         });
@@ -2165,7 +2468,7 @@ pub const ProjectFileTests = struct {
         try expect.toBeTrue(std.mem.eql(u8, cfg.title, "Factory Overrides"));
         try expect.equal(cfg.width, 1920);
         try expect.equal(cfg.height, 1080);
-        try expect.equal(cfg.backend, .sokol);
+        try expect.equal(cfg.backend, .wgpu);
         try expect.toBeTrue(std.mem.eql(u8, cfg.initial_scene, "splash"));
         try expect.toBeTrue(std.mem.eql(u8, cfg.engine_version, "1.36.0"));
         // Non-overridden fields keep their ProjectConfigFactory
@@ -2205,7 +2508,7 @@ pub const ProjectFileTests = struct {
             \\    .width = 1024,
             \\    .height = 768,
             \\    .target_fps = 60,
-            \\    .backend = .sokol,
+            \\    .backend = .wgpu,
             \\    .ecs = .zig_ecs,
             \\    .initial_scene = "loading",
             \\    .states = .{ "loading", "playing" },
@@ -2239,7 +2542,7 @@ pub const ProjectFileTests = struct {
 
         const cfg = pm.current_project.?.config;
         try expect.toBeTrue(std.mem.eql(u8, cfg.name, "external_project"));
-        try expect.equal(cfg.backend, .sokol);
+        try expect.equal(cfg.backend, .wgpu);
         try expect.equal(cfg.ecs, .zig_ecs);
         try expect.toBeTrue(std.mem.eql(u8, cfg.initial_scene, "loading"));
         try expect.equal(cfg.resources.len, 1);
@@ -2261,7 +2564,7 @@ pub const ProjectFileTests = struct {
             \\    .width = 1024,
             \\    .height = 768,
             \\    .target_fps = 60,
-            \\    .backend = .sokol,
+            \\    .backend = .bgfx,
             \\    .ecs = .zig_ecs,
             \\    .initial_scene = "loading",
             \\    .states = .{ "loading", "playing" },
@@ -2458,8 +2761,159 @@ pub const ProjectFileTests = struct {
 
         try expect.toBeTrue(pm2.current_project != null);
         try expect.toBeTrue(std.mem.eql(u8, pm2.current_project.?.config.name, "round_trip"));
-        try expect.equal(pm2.current_project.?.config.backend, .raylib);
+        try expect.equal(pm2.current_project.?.config.backend, .bgfx);
         try expect.equal(pm2.current_project.?.config.ecs, .zig_ecs);
+    }
+
+    // labelle-gui#222: raylib was removed from `Backend`. A project saved
+    // with `.backend = .raylib` must still open, on the default backend,
+    // with a notice and as an unsaved change, instead of a bare ParseZon.
+    test "loadProject opens a removed-backend project on bgfx with a notice" {
+        const allocator = std.testing.allocator;
+        const temp_dir = try createTempDir(allocator);
+        defer deleteTempDir(allocator, temp_dir);
+
+        const labelle_path = try std.fs.path.join(allocator, &.{ temp_dir, "project.labelle" });
+        defer allocator.free(labelle_path);
+
+        const legacy =
+            \\.{
+            \\    // a raylib game
+            \\    .name = "legacy_raylib",
+            \\    .gui = .{ .plugin = "imgui", .note = ".backend = .raylib" },
+            \\    .backend = .raylib,
+            \\    .ecs = .zig_ecs,
+            \\    .states = .{ "loading", "playing" },
+            \\}
+            \\
+        ;
+        std.Io.Dir.cwd().writeFile(io_global.io(), .{
+            .sub_path = labelle_path,
+            .data = legacy,
+        }) catch unreachable;
+
+        {
+            var pm = project.ProjectManager.init(allocator);
+            defer pm.deinit();
+            try pm.loadProject(temp_dir);
+
+            const proj = pm.current_project.?;
+            try expect.equal(proj.config.backend, .bgfx);
+            try expect.toBeTrue(std.mem.eql(u8, proj.config.name, "legacy_raylib"));
+            try expect.toBeTrue(proj.is_dirty);
+            const notice = proj.load_notice orelse return error.TestExpectedNotice;
+            try expect.toBeTrue(std.mem.indexOf(u8, notice, "raylib backend was removed") != null);
+            try expect.toBeTrue(std.mem.indexOf(u8, notice, "bgfx") != null);
+
+            // Saving writes the new backend and keeps the unmodeled fields,
+            // including the string that only looks like a backend field.
+            try pm.saveProject(temp_dir);
+        }
+
+        const content = try std.Io.Dir.cwd().readFileAlloc(io_global.io(), labelle_path, allocator, .limited(1024 * 1024));
+        defer allocator.free(content);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "    .backend = .bgfx,") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, ".note = \".backend = .raylib\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, ".states = .{ \"loading\", \"playing\" }") != null);
+
+        // The saved file loads as written: no notice, not dirty.
+        var pm2 = project.ProjectManager.init(allocator);
+        defer pm2.deinit();
+        try pm2.loadProject(temp_dir);
+        try expect.equal(pm2.current_project.?.config.backend, .bgfx);
+        try expect.toBeTrue(pm2.current_project.?.load_notice == null);
+        try expect.toBeTrue(!pm2.current_project.?.is_dirty);
+    }
+
+    // A raylib project usually also pins `.backend_package` to
+    // labelle-raylib. That field is unmodeled (kept in `extras`), so it
+    // must be dropped, or Save would keep pointing at the removed package.
+    test "loadProject drops a removed backend's backend_package" {
+        const allocator = std.testing.allocator;
+        const temp_dir = try createTempDir(allocator);
+        defer deleteTempDir(allocator, temp_dir);
+
+        const labelle_path = try std.fs.path.join(allocator, &.{ temp_dir, "project.labelle" });
+        defer allocator.free(labelle_path);
+
+        const legacy =
+            \\.{
+            \\    .name = "legacy_raylib",
+            \\    .backend = .raylib,
+            \\    .backend_package = .{ .name = "raylib", .repo = "github.com/labelle-toolkit/labelle-raylib", .version = "0.4.2" },
+            \\    .states = .{ "loading", "playing" },
+            \\}
+            \\
+        ;
+        std.Io.Dir.cwd().writeFile(io_global.io(), .{
+            .sub_path = labelle_path,
+            .data = legacy,
+        }) catch unreachable;
+
+        {
+            var pm = project.ProjectManager.init(allocator);
+            defer pm.deinit();
+            try pm.loadProject(temp_dir);
+
+            const proj = pm.current_project.?;
+            try expect.equal(proj.config.backend, .bgfx);
+            try expect.toBeTrue(proj.is_dirty);
+            const notice = proj.load_notice orelse return error.TestExpectedNotice;
+            try expect.toBeTrue(std.mem.indexOf(u8, notice, "backend_package was dropped") != null);
+            try pm.saveProject(temp_dir);
+        }
+
+        const content = try std.Io.Dir.cwd().readFileAlloc(io_global.io(), labelle_path, allocator, .limited(1024 * 1024));
+        defer allocator.free(content);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "    .backend = .bgfx,") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "backend_package") == null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "labelle-raylib") == null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, ".states = .{ \"loading\", \"playing\" }") != null);
+    }
+
+    // A comment after the removed tag (the comma on the next line, or no
+    // comma on the last field) must not hide it from the migration.
+    test "loadProject migrates a removed backend followed by a comment" {
+        const allocator = std.testing.allocator;
+        const temp_dir = try createTempDir(allocator);
+        defer deleteTempDir(allocator, temp_dir);
+
+        const labelle_path = try std.fs.path.join(allocator, &.{ temp_dir, "project.labelle" });
+        defer allocator.free(labelle_path);
+
+        for ([_][]const u8{
+            ".{\n    .name = \"x\",\n    .backend = .raylib // legacy\n    ,\n    .ecs = .zig_ecs,\n}\n",
+            ".{\n    .name = \"x\",\n    .backend = .raylib // legacy renderer\n}\n",
+        }) |legacy| {
+            std.Io.Dir.cwd().writeFile(io_global.io(), .{
+                .sub_path = labelle_path,
+                .data = legacy,
+            }) catch unreachable;
+
+            var pm = project.ProjectManager.init(allocator);
+            defer pm.deinit();
+            try pm.loadProject(temp_dir);
+            try expect.equal(pm.current_project.?.config.backend, .bgfx);
+            try expect.toBeTrue(pm.current_project.?.load_notice != null);
+        }
+    }
+
+    test "loadProject still refuses an unknown backend" {
+        const allocator = std.testing.allocator;
+        const temp_dir = try createTempDir(allocator);
+        defer deleteTempDir(allocator, temp_dir);
+
+        const labelle_path = try std.fs.path.join(allocator, &.{ temp_dir, "project.labelle" });
+        defer allocator.free(labelle_path);
+
+        std.Io.Dir.cwd().writeFile(io_global.io(), .{
+            .sub_path = labelle_path,
+            .data = ".{ .name = \"x\", .backend = .not_a_backend }",
+        }) catch unreachable;
+
+        var pm = project.ProjectManager.init(allocator);
+        defer pm.deinit();
+        try expect.toBeTrue(std.meta.isError(pm.loadProject(temp_dir)));
     }
 
     // Regression for #125: opening flying-platform-labelle in the gui
@@ -2487,7 +2941,7 @@ pub const ProjectFileTests = struct {
             \\    .width = 1024,
             \\    .height = 768,
             \\    .target_fps = 60,
-            \\    .backend = .sokol,
+            \\    .backend = .bgfx,
             \\    .ecs = .zig_ecs,
             \\    .initial_scene = "loading",
             \\    .states = .{ "loading", "playing" },
@@ -2553,7 +3007,7 @@ pub const ProjectFileTests = struct {
             \\    .width = 1024,
             \\    .height = 768,
             \\    .target_fps = 60,
-            \\    .backend = .sokol,
+            \\    .backend = .bgfx,
             \\    .ecs = .zig_ecs,
             \\    .initial_scene = "loading",
             \\    .states = .{ "loading", "playing", "debug", "menu" },
@@ -4871,6 +5325,42 @@ pub const PrefabDndTests = struct {
     }
 };
 
+pub const SpriteDndTests = struct {
+    // Mirrors `ComponentDndTests` / `PrefabDndTests`. pack/unpack are
+    // the contract between the project tree's expanded-atlas drag
+    // source and the inspector's `sprite_name` drop target (#143
+    // phase 8). Pure data helpers — no ImGui context needed.
+
+    test "packSprite round-trips a short name" {
+        const name = "coin";
+        const p = dnd.packSprite(name);
+        try expect.equal(@as(usize, p.name_len), name.len);
+        try expect.equal(std.mem.eql(u8, dnd.unpackSprite(&p), name), true);
+    }
+
+    test "packSprite round-trips an atlas-frame key with underscores and digits" {
+        // TexturePacker keys frequently include suffixes like
+        // `_idle_0`. The pack path must preserve them byte-for-byte.
+        const name = "player_idle_0";
+        const p = dnd.packSprite(name);
+        try expect.equal(@as(usize, p.name_len), name.len);
+        try expect.equal(std.mem.eql(u8, dnd.unpackSprite(&p), name), true);
+    }
+
+    test "packSprite truncates a name longer than PAYLOAD_NAME_CAP" {
+        var oversize: [dnd.PAYLOAD_NAME_CAP + 1]u8 = undefined;
+        @memset(&oversize, 'x');
+        const p = dnd.packSprite(&oversize);
+        try expect.equal(@as(usize, p.name_len), dnd.PAYLOAD_NAME_CAP);
+    }
+
+    test "packSprite zero-pads the unused tail" {
+        const p = dnd.packSprite("coin");
+        try expect.equal(p.name[4], @as(u8, 0));
+        try expect.equal(p.name[p.name.len - 1], @as(u8, 0));
+    }
+};
+
 pub const TreeViewClassifierTests = struct {
     // `isComponentFile` / `isPrefabFile` decide which file leaves
     // become drag sources. They're `pub fn` to be reachable from
@@ -5161,6 +5651,13 @@ pub const FlowIoTests = struct {
         try expect.toBeTrue(flow_io.otherFieldSpec("Literal").?.widget == .literal);
         try expect.toBeTrue(std.mem.eql(u8, flow_io.otherFieldSpec("Identifier").?.key, "name"));
         try expect.toBeTrue(std.mem.eql(u8, flow_io.otherFieldSpec("Call").?.key, "callee"));
+        // Comparison + boolean operators (flow-codegen#7) — op_combo with
+        // their own choice lists, distinct from BinOp's arithmetic ops.
+        try expect.toBeTrue(flow_io.otherFieldSpec("Compare").?.widget == .op_combo);
+        try expect.equal(flow_io.otherFieldSpec("Compare").?.choices.len, @as(usize, 6));
+        try expect.toBeTrue(flow_io.otherFieldSpec("Logic").?.widget == .op_combo);
+        try expect.equal(flow_io.otherFieldSpec("Logic").?.choices.len, @as(usize, 3));
+        try expect.equal(flow_io.otherFieldSpec("BinOp").?.choices.len, @as(usize, 4));
         // A genuinely-unknown node type has no spec → verbatim fallback.
         try expect.toBeTrue(flow_io.otherFieldSpec("MysteryNode") == null);
     }
@@ -5216,6 +5713,350 @@ pub const FlowIoTests = struct {
         try expect.toBeTrue(std.mem.indexOf(u8, text, "\"value\": 2.5") != null);
         // The unknown `note` key is untouched.
         try expect.toBeTrue(std.mem.indexOf(u8, text, "\"note\": \"keep me\"") != null);
+    }
+
+    // ── comment / group frames (labelle-gui#188) ──
+
+    test "comments survive node mutation (independent of nodes)" {
+        // Comment frames are purely cosmetic backdrops, indexed
+        // independently of the node graph. Mutating `nodes` (as the
+        // editor's `deleteNode` does — splice a node, drop its edges)
+        // must leave `doc.comments` untouched. This mirrors the editor's
+        // delete path, which never references the comment slice.
+        const a = std.testing.allocator;
+        const src =
+            \\{
+            \\  "event": { "type": "OnCreate" },
+            \\  "nodes": [
+            \\    { "id": 1, "type": "Literal", "pos": [0, 0] },
+            \\    { "id": 2, "type": "BinOp", "op": "add", "pos": [10, 0] }
+            \\  ],
+            \\  "edges": [],
+            \\  "comments": [
+            \\    { "text": "spawn logic", "x": 40, "y": 40, "w": 220, "h": 140 }
+            \\  ]
+            \\}
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+        try expect.equal(doc.comments.len, @as(usize, 1));
+
+        // Emulate a node delete: drop node 1, keeping the comment slice
+        // exactly as-is (the editor's deleteNode does the same — it never
+        // touches doc.comments).
+        const da = doc.allocator();
+        const kept = try da.alloc(flow_io.Node, 1);
+        kept[0] = doc.nodes[1];
+        doc.nodes = kept;
+
+        // The comment is unchanged and still renders + re-parses cleanly.
+        try expect.equal(doc.comments.len, @as(usize, 1));
+        try expect.toBeTrue(std.mem.eql(u8, doc.comments[0].text, "spawn logic"));
+
+        const text = try flow_io.render(a, doc);
+        defer a.free(text);
+        var doc2 = try flow_io.parse(a, text);
+        defer doc2.deinit();
+        try expect.equal(doc2.comments.len, @as(usize, 1));
+        try expect.toBeTrue(std.mem.eql(u8, doc2.comments[0].text, "spawn logic"));
+    }
+
+    // ── comment stable ids (labelle-gui#188, bugbot: delete reuses ids) ──
+
+    test "comment id round-trips and seeds shared max_node_id" {
+        // A persisted `id` survives a save/load so the editor's stable
+        // node-editor key is reproducible across sessions, and the loaded
+        // doc's `max_node_id` (shared with nodes, labelle-gui#203) folds in
+        // the highest comment id (so the next fresh node/comment never
+        // reuses one).
+        const a = std.testing.allocator;
+        const src =
+            \\{
+            \\  "event": { "type": "OnCreate" },
+            \\  "nodes": [],
+            \\  "edges": [],
+            \\  "comments": [
+            \\    { "text": "a", "x": 0, "y": 0, "w": 200, "h": 120, "id": 3 },
+            \\    { "text": "b", "x": 10, "y": 10, "w": 200, "h": 120, "id": 7 }
+            \\  ]
+            \\}
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+        try expect.equal(doc.comments.len, @as(usize, 2));
+        try expect.equal(doc.comments[0].id, @as(u32, 3));
+        try expect.equal(doc.comments[1].id, @as(u32, 7));
+        // Comment ids fold into the shared node-id counter (#203); with no
+        // nodes present the highest comment id (7) is the max.
+        try expect.equal(doc.max_node_id, @as(u32, 7));
+        // A fresh id lands strictly above the highest persisted one.
+        try expect.equal(doc.nextNodeId(), @as(u32, 8));
+
+        const text = try flow_io.render(a, doc);
+        defer a.free(text);
+        // The id is emitted in the serialized form…
+        try expect.toBeTrue(std.mem.indexOf(u8, text, "\"id\": 3") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text, "\"id\": 7") != null);
+        var doc2 = try flow_io.parse(a, text);
+        defer doc2.deinit();
+        try expect.equal(doc2.comments[0].id, @as(u32, 3));
+        try expect.equal(doc2.comments[1].id, @as(u32, 7));
+    }
+
+    test "comments without ids still load (ids assigned on load)" {
+        // Pre-id files (and `"comments": [ {} ]`-style sparse entries)
+        // carry no `id`; the loader must assign fresh, unique ids so every
+        // comment gets a stable editor key. Absence is back-compatible.
+        const a = std.testing.allocator;
+        const src =
+            \\{
+            \\  "event": { "type": "OnCreate" },
+            \\  "nodes": [],
+            \\  "edges": [],
+            \\  "comments": [
+            \\    { "text": "a", "x": 0, "y": 0, "w": 200, "h": 120 },
+            \\    { "text": "b", "x": 10, "y": 10, "w": 200, "h": 120 }
+            \\  ]
+            \\}
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+        try expect.equal(doc.comments.len, @as(usize, 2));
+        // Both got non-zero, distinct ids…
+        try expect.toBeTrue(doc.comments[0].id != 0);
+        try expect.toBeTrue(doc.comments[1].id != 0);
+        try expect.toBeTrue(doc.comments[0].id != doc.comments[1].id);
+        // …and the shared counter (#203) is consistent with what was
+        // assigned.
+        const max_assigned = @max(doc.comments[0].id, doc.comments[1].id);
+        try expect.equal(doc.max_node_id, max_assigned);
+    }
+
+    test "duplicate comment ids are de-aliased on load (bugbot)" {
+        // Two comments sharing a non-zero id would map to one node-editor
+        // frame; the loader must hand the collision a fresh, distinct id.
+        const a = std.testing.allocator;
+        const src =
+            \\{
+            \\  "event": { "type": "OnCreate" },
+            \\  "nodes": [],
+            \\  "edges": [],
+            \\  "comments": [
+            \\    { "id": 5, "text": "a", "x": 0, "y": 0, "w": 200, "h": 120 },
+            \\    { "id": 5, "text": "b", "x": 10, "y": 10, "w": 200, "h": 120 }
+            \\  ]
+            \\}
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+        try expect.equal(doc.comments.len, @as(usize, 2));
+        try expect.toBeTrue(doc.comments[0].id != doc.comments[1].id);
+        try expect.toBeTrue(doc.comments[0].id != 0 and doc.comments[1].id != 0);
+    }
+
+    test "mixed assigned/unassigned ids don't collide on load" {
+        // One comment carries an explicit id, another doesn't. The loader
+        // seeds the counter off the explicit id first, so the backfilled id
+        // can't collide with it.
+        const a = std.testing.allocator;
+        const src =
+            \\{
+            \\  "event": { "type": "OnCreate" },
+            \\  "nodes": [],
+            \\  "edges": [],
+            \\  "comments": [
+            \\    { "text": "a", "id": 5 },
+            \\    { "text": "b" }
+            \\  ]
+            \\}
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+        try expect.equal(doc.comments[0].id, @as(u32, 5));
+        try expect.toBeTrue(doc.comments[1].id != 0);
+        try expect.toBeTrue(doc.comments[1].id != 5);
+        try expect.toBeTrue(doc.comments[1].id > 5);
+    }
+
+    test "comment id colliding with a node id is reassigned on load (#203)" {
+        // labelle-gui#203: comment node-editor ids share the node id space
+        // (`commentNodeId(id) == id`), so a persisted comment id that equals
+        // a NODE id would alias the comment frame onto that node's editor
+        // entry and bleed drag/selection state. The loader must detect the
+        // cross-collision and hand the comment a fresh, distinct id.
+        const a = std.testing.allocator;
+        const src =
+            \\{
+            \\  "event": { "type": "OnCreate" },
+            \\  "nodes": [
+            \\    { "id": 5, "type": "Log", "params": {} }
+            \\  ],
+            \\  "edges": [],
+            \\  "comments": [
+            \\    { "id": 5, "text": "collides with node 5", "x": 0, "y": 0, "w": 200, "h": 120 }
+            \\  ]
+            \\}
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+        try expect.equal(doc.nodes.len, @as(usize, 1));
+        try expect.equal(doc.comments.len, @as(usize, 1));
+        // The node keeps its id; the comment is moved off the collision.
+        try expect.equal(doc.nodes[0].id, @as(u32, 5));
+        try expect.toBeTrue(doc.comments[0].id != 5);
+        try expect.toBeTrue(doc.comments[0].id != 0);
+        // And the reassigned id is above the shared max (node id 5).
+        try expect.toBeTrue(doc.comments[0].id > 5);
+    }
+
+    test "commentNodeId is disjoint from node ids and pin ids (#203)" {
+        // The core invariant behind the #203 fix: because comment frames
+        // draw their id from the same counter as nodes, mapping a comment
+        // id through `commentNodeId` yields the id unchanged (a small u32),
+        // which is necessarily distinct from any other node's id and from
+        // every pin id (`pinId` packs `node_id << 30 | hash`, whose value is
+        // always >= node_id << 30 >= 2^30 for any non-zero node). A comment
+        // id stays a small integer well below that pin floor.
+        // Identity map: commentNodeId(id) == id.
+        try expect.equal(flow_doc.commentNodeId(7), @as(u64, 7));
+        // A comment id (here 7, from the shared counter) can't equal any
+        // pin id, even for a high-numbered node that previously reached the
+        // old 2^40 comment base. Bit 30+ is always set on a pin id.
+        const comment = flow_doc.commentNodeId(7);
+        inline for (.{ 1, 1024, 2048, 100000 }) |node| {
+            try expect.toBeTrue(comment != flow_doc.pinId(node, "in", .input));
+            try expect.toBeTrue(comment != flow_doc.pinId(node, "out", .output));
+        }
+    }
+
+    test "deleting comment[0] leaves comment[1] id+geometry intact" {
+        // Model-level reproduction of the bugbot "delete reuses editor ids"
+        // bug. Deleting a non-last comment shifts slice indices; with a
+        // *stable* `id` the survivor keeps both its id and its geometry, so
+        // no index-based aliasing can hand it the deleted frame's editor
+        // state. Mirrors the editor's `deleteComment` (a slice splice that
+        // never touches surviving entries).
+        const a = std.testing.allocator;
+        const src =
+            \\{
+            \\  "event": { "type": "OnCreate" },
+            \\  "nodes": [],
+            \\  "edges": [],
+            \\  "comments": [
+            \\    { "text": "first", "x": 1, "y": 2, "w": 200, "h": 120, "id": 1 },
+            \\    { "text": "second", "x": 33, "y": 44, "w": 300, "h": 200, "id": 2 }
+            \\  ]
+            \\}
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+        try expect.equal(doc.comments.len, @as(usize, 2));
+
+        // Splice out index 0 (mirrors `deleteComment(s, 0)`).
+        const da = doc.allocator();
+        const kept = try da.alloc(flow_io.Comment, 1);
+        kept[0] = doc.comments[1];
+        doc.comments = kept;
+
+        // The survivor is the *same* frame — id and geometry unchanged. An
+        // index-derived editor id would have made it inherit the deleted
+        // frame's (id 1) state; the stable id (2) prevents that.
+        try expect.equal(doc.comments.len, @as(usize, 1));
+        try expect.equal(doc.comments[0].id, @as(u32, 2));
+        try expect.toBeTrue(std.mem.eql(u8, doc.comments[0].text, "second"));
+        try expect.equal(doc.comments[0].x, @as(f32, 33));
+        try expect.equal(doc.comments[0].y, @as(f32, 44));
+        try expect.equal(doc.comments[0].w, @as(f32, 300));
+        try expect.equal(doc.comments[0].h, @as(f32, 200));
+
+        // And it round-trips with its id preserved.
+        const text = try flow_io.render(a, doc);
+        defer a.free(text);
+        var doc2 = try flow_io.parse(a, text);
+        defer doc2.deinit();
+        try expect.equal(doc2.comments[0].id, @as(u32, 2));
+    }
+
+    // ── appendOtherNode: palette create-buttons for `.other` kinds (#192) ──
+
+    test "appendOtherNode creates an .other node with the seeded op extra" {
+        const a = std.testing.allocator;
+        const src =
+            \\{ "event": { "type": "OnCreate" }, "nodes": [], "edges": [] }
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+
+        const id = try flow_io.appendOtherNode(
+            &doc,
+            "Compare",
+            &.{.{ .key = "op", .value_text = "\"eq\"" }},
+        );
+
+        try expect.equal(doc.nodes.len, @as(usize, 1));
+        const n = doc.nodes[0];
+        try expect.equal(n.id, id);
+        try expect.toBeTrue(n.kind == .other);
+        try expect.toBeTrue(std.mem.eql(u8, n.type_name, "Compare"));
+        // The seeded `op` is recognised by the inspector's field spec and
+        // present as canonical JSON value text.
+        try expect.toBeTrue(flow_io.otherFieldSpec(n.type_name).?.widget == .op_combo);
+        try expect.toBeTrue(std.mem.eql(u8, flow_io.extraValue(n, "op").?, "\"eq\""));
+    }
+
+    test "appendOtherNode allocates fresh ids above the existing max" {
+        const a = std.testing.allocator;
+        const src =
+            \\{ "event": { "type": "OnCreate" },
+            \\  "nodes": [ { "id": 7, "type": "Literal", "value": 1, "pos": [0, 0] } ],
+            \\  "edges": [] }
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+
+        const id1 = try flow_io.appendOtherNode(&doc, "Branch", &.{});
+        const id2 = try flow_io.appendOtherNode(&doc, "While", &.{});
+        // Ids climb above the highest pre-existing id (7) and don't collide.
+        try expect.toBeTrue(id1 > 7);
+        try expect.toBeTrue(id2 > id1);
+        // Control nodes carry no editable extra.
+        try expect.equal(doc.nodes[doc.nodes.len - 1].extras.len, @as(usize, 0));
+    }
+
+    test "an appended .other node round-trips through render with its extra" {
+        const a = std.testing.allocator;
+        const src =
+            \\{ "event": { "type": "OnCreate" }, "nodes": [], "edges": [] }
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+
+        _ = try flow_io.appendOtherNode(
+            &doc,
+            "BinOp",
+            &.{.{ .key = "op", .value_text = "\"add\"" }},
+        );
+        _ = try flow_io.appendOtherNode(
+            &doc,
+            "Literal",
+            &.{.{ .key = "value", .value_text = "0" }},
+        );
+
+        const text1 = try flow_io.render(a, doc);
+        defer a.free(text1);
+
+        // The created nodes (type + seeded value) survive the writer.
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"type\": \"BinOp\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"op\": \"add\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"type\": \"Literal\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"value\": 0") != null);
+
+        // And a re-parse + re-render is byte-identical (deterministic).
+        var doc2 = try flow_io.parse(a, text1);
+        defer doc2.deinit();
+        const text2 = try flow_io.render(a, doc2);
+        defer a.free(text2);
+        try expect.toBeTrue(std.mem.eql(u8, text1, text2));
     }
 
     test "string value text decodes and re-encodes round-trip" {
@@ -5669,12 +6510,14 @@ pub const PluginEventsRfcTests = struct {
     }
 
     test "bouncing-ball hit_counter.flow.jsonc parses as v2-form (Event node + variables)" {
-        // Real-file ingestion test — flow-codegen `a8be4c1` migrated
-        // this in-tree example to the v2 vocabulary (RFC-FLOW-VOCABULARY
-        // phase 3): the trigger lives ON the canvas as an `Event` node
-        // and the counter is a declared top-level `Variable`, not a
-        // sidecar `.zig`. The editor must load it without the legacy
-        // `event:` header.
+        // Real-file ingestion test. The in-tree example uses the v2
+        // vocabulary (RFC-FLOW-VOCABULARY phase 3): the trigger lives ON
+        // the canvas as an `Event` node and the counter is a declared
+        // top-level `Variable`, not a sidecar `.zig`. The example is now
+        // the explicit data-flow form — Event → GetVariable + Literal →
+        // BinOp(add) → SetVariable, plus a `log_i32` CustomNode — which
+        // exercises the data-node pin rendering this PR adds. Assert by
+        // scanning kinds so the test isn't brittle to node ordering.
         const a = std.testing.allocator;
         const path = "../bouncing-ball/scripts/flows/hit_counter.flow.jsonc";
 
@@ -5690,12 +6533,36 @@ pub const PluginEventsRfcTests = struct {
         // No file-level event header — the trigger is on-canvas now.
         try expect.toBeTrue(!doc.event_present);
 
-        // Two nodes: the `Event` trigger + the `ChangeVariable` action.
-        try expect.equal(doc.nodes.len, @as(usize, 2));
-        try expect.toBeTrue(doc.nodes[0].kind == .event);
-        try expect.toBeTrue(std.mem.eql(u8, doc.nodes[0].event_ref, "box2d.collision_begin"));
-        try expect.toBeTrue(doc.nodes[1].kind == .change_variable);
-        try expect.toBeTrue(std.mem.eql(u8, doc.nodes[1].variable_ref, "hits"));
+        var has_event = false;
+        var has_get = false;
+        var has_set = false;
+        var has_binop = false;
+        var has_log = false;
+        for (doc.nodes) |node| {
+            switch (node.kind) {
+                .event => if (std.mem.eql(u8, node.event_ref, "box2d.collision_begin")) {
+                    has_event = true;
+                },
+                .get_variable => if (std.mem.eql(u8, node.variable_ref, "hits")) {
+                    has_get = true;
+                },
+                .set_variable => if (std.mem.eql(u8, node.variable_ref, "hits")) {
+                    has_set = true;
+                },
+                .custom_node => if (std.mem.eql(u8, node.custom_name, "bouncing_ball.log_i32")) {
+                    has_log = true;
+                },
+                .other => if (std.mem.eql(u8, node.type_name, "BinOp")) {
+                    has_binop = true;
+                },
+                else => {},
+            }
+        }
+        try expect.toBeTrue(has_event);
+        try expect.toBeTrue(has_get);
+        try expect.toBeTrue(has_set);
+        try expect.toBeTrue(has_binop);
+        try expect.toBeTrue(has_log);
 
         // One declared variable.
         try expect.equal(doc.variables.len, @as(usize, 1));
@@ -6281,6 +7148,708 @@ pub const FlowDocSubflowTests = struct {
             null,
             null,
         ));
+    }
+};
+
+// ─── flow_doc: explicit exec-edge reconciliation (issues #193, #194) ─────
+
+/// Covers `flow_doc.isExplicitExecTarget` — the predicate that
+/// suppresses a contradictory *derived* exec arrow into a node that is
+/// already entered by an explicit `Branch`/loop control arrow.
+pub const FlowDocExecEdgeTests = struct {
+    test "isExplicitExecTarget flags only nodes that are exec-edge targets" {
+        const edges = [_]flow_io.ExecEdge{
+            .{ .from_node = 4, .from_pin = "then", .to_node = 6 },
+            .{ .from_node = 4, .from_pin = "else", .to_node = 7 },
+            .{ .from_node = 9, .from_pin = "body", .to_node = 10 },
+        };
+        // Targets (6, 7, 10) are entered by a control arrow — suppress
+        // their derived arrow.
+        try expect.toBeTrue(flow_doc.isExplicitExecTarget(&edges, 6));
+        try expect.toBeTrue(flow_doc.isExplicitExecTarget(&edges, 7));
+        try expect.toBeTrue(flow_doc.isExplicitExecTarget(&edges, 10));
+        // Source nodes and unrelated nodes keep the linear spine.
+        try expect.toBeTrue(!flow_doc.isExplicitExecTarget(&edges, 4));
+        try expect.toBeTrue(!flow_doc.isExplicitExecTarget(&edges, 9));
+        try expect.toBeTrue(!flow_doc.isExplicitExecTarget(&edges, 99));
+    }
+
+    test "isExplicitExecTarget is false for a flow with no exec edges" {
+        const none: []const flow_io.ExecEdge = &.{};
+        try expect.toBeTrue(!flow_doc.isExplicitExecTarget(none, 1));
+    }
+
+    // ── validateExecEdge: author-time exec-edge rules (#196) ──
+    //
+    // Mirror the rules flow-codegen's `validate` enforces so the editor
+    // never drags out a flow codegen would reject as `MalformedFlow`.
+
+    /// A small Branch flow: node 4 is a `Branch` (then/else), nodes 6/7
+    /// are command targets. Used as the shared fixture for the cases
+    /// below.
+    fn branchFixture(a: std.mem.Allocator) !flow_io.FlowDoc {
+        const src =
+            \\{
+            \\  "event": { "type": "OnUpdate" },
+            \\  "nodes": [
+            \\    { "id": 4, "type": "Branch", "pos": [0, 0] },
+            \\    { "id": 6, "type": "Print", "pos": [10, 0] },
+            \\    { "id": 7, "type": "Print", "pos": [10, 5] }
+            \\  ],
+            \\  "edges": []
+            \\}
+        ;
+        return flow_io.parse(a, src);
+    }
+
+    test "validateExecEdge accepts a legal then-edge from a Branch" {
+        const a = std.testing.allocator;
+        var doc = try branchFixture(a);
+        defer doc.deinit();
+        // Branch(4).then -> 6, no existing exec edges: legal.
+        try flow_doc.validateExecEdge(doc.nodes, doc.exec_edges, 4, "then", 6);
+        // The `else` arm into a *different* node is also legal.
+        try flow_doc.validateExecEdge(doc.nodes, doc.exec_edges, 4, "else", 7);
+    }
+
+    test "validateExecEdge rejects a second exec parent (at-most-one)" {
+        const a = std.testing.allocator;
+        var doc = try branchFixture(a);
+        defer doc.deinit();
+        // Node 6 is already entered by Branch(4).then.
+        const existing = [_]flow_io.ExecEdge{
+            .{ .from_node = 4, .from_pin = "then", .to_node = 6 },
+        };
+        // A second exec edge into 6 (from the `else` arm) would give it
+        // two exec parents — flow-codegen rejects that as MalformedFlow.
+        try expect.toBeTrue(
+            flow_doc.validateExecEdge(doc.nodes, &existing, 4, "else", 6) ==
+                error.DuplicateExecParent,
+        );
+    }
+
+    test "validateExecEdge rejects a non-control source node" {
+        const a = std.testing.allocator;
+        var doc = try branchFixture(a);
+        defer doc.deinit();
+        // Node 6 (a Print command) is not a Branch/loop/Switch — it has
+        // no exec output to author a control edge from.
+        try expect.toBeTrue(
+            flow_doc.validateExecEdge(doc.nodes, doc.exec_edges, 6, "then", 7) ==
+                error.NotAControlSource,
+        );
+        // A control source dragged from a pin it doesn't own (`body` on a
+        // Branch) is likewise rejected.
+        try expect.toBeTrue(
+            flow_doc.validateExecEdge(doc.nodes, doc.exec_edges, 4, "body", 6) ==
+                error.NotAControlSource,
+        );
+    }
+
+    test "validateExecEdge rejects a self-loop" {
+        const a = std.testing.allocator;
+        var doc = try branchFixture(a);
+        defer doc.deinit();
+        try expect.toBeTrue(
+            flow_doc.validateExecEdge(doc.nodes, doc.exec_edges, 4, "then", 4) ==
+                error.SelfLoop,
+        );
+    }
+
+    test "validateExecEdge rejects an exact duplicate edge" {
+        const a = std.testing.allocator;
+        var doc = try branchFixture(a);
+        defer doc.deinit();
+        const existing = [_]flow_io.ExecEdge{
+            .{ .from_node = 4, .from_pin = "then", .to_node = 6 },
+        };
+        try expect.toBeTrue(
+            flow_doc.validateExecEdge(doc.nodes, &existing, 4, "then", 6) ==
+                error.DuplicateEdge,
+        );
+    }
+
+    test "validateExecEdge accepts a ForRange body edge" {
+        const a = std.testing.allocator;
+        const src =
+            \\{
+            \\  "event": { "type": "OnUpdate" },
+            \\  "nodes": [
+            \\    { "id": 2, "type": "ForRange", "pos": [0, 0] },
+            \\    { "id": 3, "type": "Print", "pos": [10, 0] }
+            \\  ],
+            \\  "edges": []
+            \\}
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+        try flow_doc.validateExecEdge(doc.nodes, doc.exec_edges, 2, "body", 3);
+        // `then` is not a loop's exec pin.
+        try expect.toBeTrue(
+            flow_doc.validateExecEdge(doc.nodes, doc.exec_edges, 2, "then", 3) ==
+                error.NotAControlSource,
+        );
+    }
+
+    // ── Time-control nodes: Once / Cooldown / Delay (flow-codegen#47, #48) ──
+    //
+    // Editor-side palette work for the three time-control command nodes.
+    // They are `.other`-kind command nodes with a single `body` exec
+    // output (the codegen contract) — the same exec-pin shape as
+    // `ForRange`/`While`. `Cooldown`/`Delay` carry a `seconds` (f64) field.
+
+    test "appendOtherNode creates a fieldless Once node" {
+        const a = std.testing.allocator;
+        const src =
+            \\{ "event": { "type": "OnCreate" }, "nodes": [], "edges": [] }
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+
+        const id = try flow_io.appendOtherNode(&doc, "Once", &.{});
+
+        try expect.equal(doc.nodes.len, @as(usize, 1));
+        const n = doc.nodes[0];
+        try expect.equal(n.id, id);
+        try expect.toBeTrue(n.kind == .other);
+        try expect.toBeTrue(std.mem.eql(u8, n.type_name, "Once"));
+        // Once has no editable field — no spec, no seeded extras.
+        try expect.toBeTrue(flow_io.otherFieldSpec(n.type_name) == null);
+        try expect.equal(n.extras.len, @as(usize, 0));
+    }
+
+    test "appendOtherNode seeds Cooldown / Delay with a seconds field" {
+        const a = std.testing.allocator;
+        const src =
+            \\{ "event": { "type": "OnCreate" }, "nodes": [], "edges": [] }
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+
+        const cd = try flow_io.appendOtherNode(
+            &doc,
+            "Cooldown",
+            &.{.{ .key = "seconds", .value_text = "1.0" }},
+        );
+        const dl = try flow_io.appendOtherNode(
+            &doc,
+            "Delay",
+            &.{.{ .key = "seconds", .value_text = "1.0" }},
+        );
+
+        const cooldown = doc.nodes[0];
+        try expect.equal(cooldown.id, cd);
+        try expect.toBeTrue(std.mem.eql(u8, cooldown.type_name, "Cooldown"));
+        // The `seconds` field is the inspector-editable literal field and
+        // is seeded verbatim (matching codegen's `{ "seconds": 1.0 }`).
+        try expect.toBeTrue(flow_io.otherFieldSpec(cooldown.type_name).?.widget == .literal);
+        try expect.toBeTrue(std.mem.eql(u8, flow_io.otherFieldSpec(cooldown.type_name).?.key, "seconds"));
+        try expect.toBeTrue(std.mem.eql(u8, flow_io.extraValue(cooldown, "seconds").?, "1.0"));
+
+        const delay = doc.nodes[1];
+        try expect.equal(delay.id, dl);
+        try expect.toBeTrue(std.mem.eql(u8, delay.type_name, "Delay"));
+        try expect.toBeTrue(flow_io.otherFieldSpec(delay.type_name).?.widget == .literal);
+        try expect.toBeTrue(std.mem.eql(u8, flow_io.extraValue(delay, "seconds").?, "1.0"));
+    }
+
+    test "validateExecEdge accepts a body edge from Once / Cooldown / Delay" {
+        const a = std.testing.allocator;
+        const src =
+            \\{
+            \\  "event": { "type": "OnUpdate" },
+            \\  "nodes": [
+            \\    { "id": 1, "type": "Once", "pos": [0, 0] },
+            \\    { "id": 2, "type": "Cooldown", "seconds": 1.0, "pos": [0, 5] },
+            \\    { "id": 3, "type": "Delay", "seconds": 1.0, "pos": [0, 10] },
+            \\    { "id": 4, "type": "Print", "pos": [10, 0] },
+            \\    { "id": 5, "type": "Print", "pos": [10, 5] },
+            \\    { "id": 6, "type": "Subflow", "flow": "child", "pos": [10, 10] }
+            \\  ],
+            \\  "edges": []
+            \\}
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+        // Each time node exposes exactly the `body` exec output.
+        try flow_doc.validateExecEdge(doc.nodes, doc.exec_edges, 1, "body", 4);
+        try flow_doc.validateExecEdge(doc.nodes, doc.exec_edges, 2, "body", 5);
+        try flow_doc.validateExecEdge(doc.nodes, doc.exec_edges, 3, "body", 6);
+        // `then`/`else` aren't pins on these nodes.
+        try expect.toBeTrue(
+            flow_doc.validateExecEdge(doc.nodes, doc.exec_edges, 1, "then", 4) ==
+                error.NotAControlSource,
+        );
+        try expect.toBeTrue(
+            flow_doc.validateExecEdge(doc.nodes, doc.exec_edges, 2, "else", 5) ==
+                error.NotAControlSource,
+        );
+    }
+
+    test "time-control nodes round-trip through parse / render with seconds" {
+        const a = std.testing.allocator;
+        const src =
+            \\{ "event": { "type": "OnCreate" }, "nodes": [], "edges": [] }
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+
+        _ = try flow_io.appendOtherNode(&doc, "Once", &.{});
+        _ = try flow_io.appendOtherNode(
+            &doc,
+            "Cooldown",
+            &.{.{ .key = "seconds", .value_text = "1.0" }},
+        );
+        _ = try flow_io.appendOtherNode(
+            &doc,
+            "Delay",
+            &.{.{ .key = "seconds", .value_text = "1.0" }},
+        );
+
+        const text1 = try flow_io.render(a, doc);
+        defer a.free(text1);
+
+        // The node types survive the writer, and the freshly-seeded
+        // `seconds` is emitted as the codegen contract's `1.0` literal —
+        // codegen parses it into the node's `f64` field.
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"type\": \"Once\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"type\": \"Cooldown\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"type\": \"Delay\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"seconds\": 1.0") != null);
+
+        // The editor's numeric canonical form drops a trailing `.0` (the
+        // same rule `Literal.value` uses), so a JSON `1.0` normalises to
+        // `1` on its first parse — semantically the same `f64`. After that
+        // first normalisation the file is stable, so a *loaded* flow
+        // round-trips byte-for-byte (load → save → load → save).
+        var doc2 = try flow_io.parse(a, text1);
+        defer doc2.deinit();
+        const text2 = try flow_io.render(a, doc2);
+        defer a.free(text2);
+
+        var doc3 = try flow_io.parse(a, text2);
+        defer doc3.deinit();
+        const text3 = try flow_io.render(a, doc3);
+        defer a.free(text3);
+        // load → save is idempotent from the second cycle onward.
+        try expect.toBeTrue(std.mem.eql(u8, text2, text3));
+
+        // The `seconds` field persists through the load → save cycle
+        // (its canonical text is `1`, the normalised form of `1.0`).
+        var saw_cooldown_seconds = false;
+        var saw_delay_seconds = false;
+        for (doc2.nodes) |n| {
+            if (std.mem.eql(u8, n.type_name, "Cooldown")) {
+                const v = flow_io.extraValue(n, "seconds") orelse continue;
+                saw_cooldown_seconds = std.mem.eql(u8, v, "1");
+            }
+            if (std.mem.eql(u8, n.type_name, "Delay")) {
+                const v = flow_io.extraValue(n, "seconds") orelse continue;
+                saw_delay_seconds = std.mem.eql(u8, v, "1");
+            }
+        }
+        try expect.toBeTrue(saw_cooldown_seconds);
+        try expect.toBeTrue(saw_delay_seconds);
+    }
+
+    // ── String/Text reporter nodes (flow-codegen#26) ──
+    //
+    // Editor-side palette work for the four string reporters:
+    // `Format`, `Concat`, `IntToString`, `FloatToString`. They are
+    // `.other`-kind REPORTERS (rounded, data-only) producing a `value`
+    // ([]const u8) output that wires into command data inputs. `Format`
+    // carries a `template` (`std.fmt` format string) field; `Concat` /
+    // `Format` take variadic `arg<N>` data inputs; `IntToString` /
+    // `FloatToString` take one `value` data input.
+
+    test "appendOtherNode creates fieldless Concat / IntToString / FloatToString" {
+        const a = std.testing.allocator;
+        const src =
+            \\{ "event": { "type": "OnCreate" }, "nodes": [], "edges": [] }
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+
+        const cat = try flow_io.appendOtherNode(&doc, "Concat", &.{});
+        const its = try flow_io.appendOtherNode(&doc, "IntToString", &.{});
+        const fts = try flow_io.appendOtherNode(&doc, "FloatToString", &.{});
+
+        try expect.equal(doc.nodes.len, @as(usize, 3));
+        for (doc.nodes, [_]u32{ cat, its, fts }) |n, id| {
+            try expect.equal(n.id, id);
+            try expect.toBeTrue(n.kind == .other);
+            // No editable field — no spec, no seeded extras.
+            try expect.toBeTrue(flow_io.otherFieldSpec(n.type_name) == null);
+            try expect.equal(n.extras.len, @as(usize, 0));
+        }
+        try expect.toBeTrue(std.mem.eql(u8, doc.nodes[0].type_name, "Concat"));
+        try expect.toBeTrue(std.mem.eql(u8, doc.nodes[1].type_name, "IntToString"));
+        try expect.toBeTrue(std.mem.eql(u8, doc.nodes[2].type_name, "FloatToString"));
+    }
+
+    test "appendOtherNode seeds Format with a template field" {
+        const a = std.testing.allocator;
+        const src =
+            \\{ "event": { "type": "OnCreate" }, "nodes": [], "edges": [] }
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+
+        const fmt = try flow_io.appendOtherNode(
+            &doc,
+            "Format",
+            &.{.{ .key = "template", .value_text = "\"hits={d}\"" }},
+        );
+        const n = doc.nodes[0];
+        try expect.equal(n.id, fmt);
+        try expect.toBeTrue(std.mem.eql(u8, n.type_name, "Format"));
+        // The `template` field is the inspector-editable text field; it is
+        // stored verbatim as a JSON string (matching codegen's
+        // `{ "type": "Format", "template": "hits={d}" }`).
+        const spec = flow_io.otherFieldSpec(n.type_name).?;
+        try expect.toBeTrue(spec.widget == .text);
+        try expect.toBeTrue(std.mem.eql(u8, spec.key, "template"));
+        try expect.toBeTrue(std.mem.eql(u8, flow_io.extraValue(n, "template").?, "\"hits={d}\""));
+    }
+
+    test "string reporters classify as rounded reporters with no exec-in" {
+        // All four render as REPORTERS (rounded silhouette) — `nodeVisual`
+        // returns the reporter rounding (14) via `isReporterTypeName`, and
+        // they carry no exec pins so they're never swept onto the exec
+        // spine (`isReporterTypeName` set is disjoint from the control set).
+        const reporter_round: f32 = 14.0;
+        const names = [_][]const u8{ "Format", "Concat", "IntToString", "FloatToString" };
+        for (names) |name| {
+            try expect.toBeTrue(flow_doc.isReporterTypeName(name));
+            const n: flow_io.Node = .{ .id = 1, .type_name = name, .kind = .other };
+            try expect.equal(flow_doc.nodeVisual(n).rounding, reporter_round);
+        }
+        // A command-y `.other` (SetField) is NOT classified as a reporter,
+        // confirming the helper is a closed set and didn't over-match.
+        try expect.toBeTrue(!flow_doc.isReporterTypeName("SetField"));
+    }
+
+    test "varArgInputCount: fresh Concat/Format shows one spare arg pin" {
+        // No data edges → count 1 → a brand-new node renders `arg0` (the
+        // spare) so it's immediately wireable.
+        const empty: []const flow_io.Edge = &.{};
+        try expect.equal(flow_doc.varArgInputCount(7, empty), @as(u32, 1));
+    }
+
+    test "varArgInputCount: derives from wired arg<N> data edges + one spare" {
+        const a = std.testing.allocator;
+        // arg0 + arg2 wired into node 2 (sparse). Highest is 2 → count 4
+        // (arg0..arg2 filled + arg3 spare). Edges into other nodes / other
+        // pins are ignored.
+        const src =
+            \\{
+            \\  "event": { "type": "OnUpdate" },
+            \\  "nodes": [
+            \\    { "id": 1, "type": "Literal", "value": "a", "pos": [0, 0] },
+            \\    { "id": 2, "type": "Concat", "pos": [10, 0] },
+            \\    { "id": 3, "type": "IntToString", "pos": [0, 10] }
+            \\  ],
+            \\  "edges": [
+            \\    { "from": { "node": 1, "pin": "value" }, "to": { "node": 2, "pin": "arg0" } },
+            \\    { "from": { "node": 1, "pin": "value" }, "to": { "node": 2, "pin": "arg2" } },
+            \\    { "from": { "node": 1, "pin": "value" }, "to": { "node": 3, "pin": "value" } }
+            \\  ]
+            \\}
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+        try expect.equal(flow_doc.varArgInputCount(2, doc.edges), @as(u32, 4));
+        // Node 3's `value` input isn't an `arg<N>` pin → 0 wired → count 1.
+        try expect.equal(flow_doc.varArgInputCount(3, doc.edges), @as(u32, 1));
+    }
+
+    test "argIndexOf parses arg<N> and rejects non-arg names" {
+        try expect.equal(flow_doc.argIndexOf("arg0").?, @as(u32, 0));
+        try expect.equal(flow_doc.argIndexOf("arg12").?, @as(u32, 12));
+        try expect.toBeTrue(flow_doc.argIndexOf("arg") == null);
+        try expect.toBeTrue(flow_doc.argIndexOf("value") == null);
+        try expect.toBeTrue(flow_doc.argIndexOf("argx") == null);
+    }
+
+    test "string reporter nodes round-trip through parse / render; template persists" {
+        const a = std.testing.allocator;
+        const src =
+            \\{ "event": { "type": "OnCreate" }, "nodes": [], "edges": [] }
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+
+        _ = try flow_io.appendOtherNode(&doc, "Concat", &.{});
+        _ = try flow_io.appendOtherNode(&doc, "IntToString", &.{});
+        _ = try flow_io.appendOtherNode(&doc, "FloatToString", &.{});
+        _ = try flow_io.appendOtherNode(
+            &doc,
+            "Format",
+            &.{.{ .key = "template", .value_text = "\"hits={d}\"" }},
+        );
+
+        const text1 = try flow_io.render(a, doc);
+        defer a.free(text1);
+
+        // The node types survive the writer, and `Format.template` is
+        // emitted as the codegen contract's quoted string.
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"type\": \"Concat\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"type\": \"IntToString\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"type\": \"FloatToString\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"type\": \"Format\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"template\": \"hits={d}\"") != null);
+
+        // Load → save is byte-stable (these carry only string / no extras,
+        // so there's no numeric normalisation to settle).
+        var doc2 = try flow_io.parse(a, text1);
+        defer doc2.deinit();
+        const text2 = try flow_io.render(a, doc2);
+        defer a.free(text2);
+        try expect.toBeTrue(std.mem.eql(u8, text1, text2));
+
+        // `Format.template` persists across the load → save cycle.
+        var saw_template = false;
+        for (doc2.nodes) |n| {
+            if (std.mem.eql(u8, n.type_name, "Format")) {
+                const v = flow_io.extraValue(n, "template") orelse continue;
+                saw_template = std.mem.eql(u8, v, "\"hits={d}\"");
+            }
+        }
+        try expect.toBeTrue(saw_template);
+    }
+
+    // ── Input reporter nodes (labelle-gui#208 / flow-codegen#51) ──
+    //
+    // Editor-side palette work for the nine input reporters: the key
+    // predicates `IsKeyDown`/`IsKeyPressed`/`IsKeyReleased` (each carries a
+    // `key` field, a `KeyboardKey` tag), the mouse-button predicates
+    // `IsMouseButtonDown`/`IsMouseButtonPressed`/`IsMouseButtonReleased`
+    // (each carries a `button` field, a `MouseButton` tag), and the
+    // fieldless mouse getters `GetMouseX`/`GetMouseY`/`GetMouseWheel`. All
+    // are `.other`-kind REPORTERS (rounded, data-only) producing a single
+    // `value` output (bool / f32) read inside per-frame flows. The
+    // key/button is an on-node FIELD, not a data pin — these nodes carry no
+    // data input pins.
+
+    test "appendOtherNode seeds IsKey* nodes with a key field" {
+        const a = std.testing.allocator;
+        const src =
+            \\{ "event": { "type": "OnUpdate" }, "nodes": [], "edges": [] }
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+
+        const names = [_][]const u8{ "IsKeyDown", "IsKeyPressed", "IsKeyReleased" };
+        for (names) |name| {
+            const id = try flow_io.appendOtherNode(
+                &doc,
+                name,
+                &.{.{ .key = "key", .value_text = "\"space\"" }},
+            );
+            const n = doc.nodes[doc.nodes.len - 1];
+            try expect.equal(n.id, id);
+            try expect.toBeTrue(n.kind == .other);
+            try expect.toBeTrue(std.mem.eql(u8, n.type_name, name));
+            // `key` is the inspector-editable text field, stored verbatim as
+            // a JSON string (matching codegen's `{ "type": ..., "key":
+            // "space" }`).
+            const spec = flow_io.otherFieldSpec(n.type_name).?;
+            try expect.toBeTrue(spec.widget == .text);
+            try expect.toBeTrue(std.mem.eql(u8, spec.key, "key"));
+            try expect.toBeTrue(std.mem.eql(u8, flow_io.extraValue(n, "key").?, "\"space\""));
+        }
+    }
+
+    test "appendOtherNode seeds IsMouseButton* nodes with a button field" {
+        const a = std.testing.allocator;
+        const src =
+            \\{ "event": { "type": "OnUpdate" }, "nodes": [], "edges": [] }
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+
+        const names = [_][]const u8{ "IsMouseButtonDown", "IsMouseButtonPressed", "IsMouseButtonReleased" };
+        for (names) |name| {
+            const id = try flow_io.appendOtherNode(
+                &doc,
+                name,
+                &.{.{ .key = "button", .value_text = "\"left\"" }},
+            );
+            const n = doc.nodes[doc.nodes.len - 1];
+            try expect.equal(n.id, id);
+            try expect.toBeTrue(n.kind == .other);
+            try expect.toBeTrue(std.mem.eql(u8, n.type_name, name));
+            const spec = flow_io.otherFieldSpec(n.type_name).?;
+            try expect.toBeTrue(spec.widget == .text);
+            try expect.toBeTrue(std.mem.eql(u8, spec.key, "button"));
+            try expect.toBeTrue(std.mem.eql(u8, flow_io.extraValue(n, "button").?, "\"left\""));
+        }
+    }
+
+    test "appendOtherNode creates fieldless GetMouseX / GetMouseY / GetMouseWheel" {
+        const a = std.testing.allocator;
+        const src =
+            \\{ "event": { "type": "OnUpdate" }, "nodes": [], "edges": [] }
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+
+        const mx = try flow_io.appendOtherNode(&doc, "GetMouseX", &.{});
+        const my = try flow_io.appendOtherNode(&doc, "GetMouseY", &.{});
+        const mw = try flow_io.appendOtherNode(&doc, "GetMouseWheel", &.{});
+
+        try expect.equal(doc.nodes.len, @as(usize, 3));
+        for (doc.nodes, [_]u32{ mx, my, mw }) |n, id| {
+            try expect.equal(n.id, id);
+            try expect.toBeTrue(n.kind == .other);
+            // No editable field — no spec, no seeded extras.
+            try expect.toBeTrue(flow_io.otherFieldSpec(n.type_name) == null);
+            try expect.equal(n.extras.len, @as(usize, 0));
+        }
+        try expect.toBeTrue(std.mem.eql(u8, doc.nodes[0].type_name, "GetMouseX"));
+        try expect.toBeTrue(std.mem.eql(u8, doc.nodes[1].type_name, "GetMouseY"));
+        try expect.toBeTrue(std.mem.eql(u8, doc.nodes[2].type_name, "GetMouseWheel"));
+    }
+
+    test "input reporters classify as rounded reporters with no exec-in" {
+        // All nine render as REPORTERS (rounded silhouette) — `nodeVisual`
+        // returns the reporter rounding (14) via `isReporterTypeName`, and
+        // they carry no exec pins so they're never swept onto the exec spine
+        // (`isReporterTypeName` set is disjoint from the control set).
+        const reporter_round: f32 = 14.0;
+        const names = [_][]const u8{
+            "IsKeyDown",          "IsKeyPressed",          "IsKeyReleased",
+            "IsMouseButtonDown",  "IsMouseButtonPressed",  "IsMouseButtonReleased",
+            "GetMouseX",          "GetMouseY",             "GetMouseWheel",
+        };
+        for (names) |name| {
+            try expect.toBeTrue(flow_doc.isReporterTypeName(name));
+            const n: flow_io.Node = .{ .id = 1, .type_name = name, .kind = .other };
+            try expect.equal(flow_doc.nodeVisual(n).rounding, reporter_round);
+        }
+    }
+
+    test "input reporter nodes round-trip through parse / render; key/button persist" {
+        const a = std.testing.allocator;
+        const src =
+            \\{ "event": { "type": "OnUpdate" }, "nodes": [], "edges": [] }
+        ;
+        var doc = try flow_io.parse(a, src);
+        defer doc.deinit();
+
+        _ = try flow_io.appendOtherNode(&doc, "IsKeyDown", &.{.{ .key = "key", .value_text = "\"space\"" }});
+        _ = try flow_io.appendOtherNode(&doc, "IsMouseButtonDown", &.{.{ .key = "button", .value_text = "\"left\"" }});
+        _ = try flow_io.appendOtherNode(&doc, "GetMouseX", &.{});
+
+        const text1 = try flow_io.render(a, doc);
+        defer a.free(text1);
+
+        // The node types survive the writer, and the key/button fields are
+        // emitted as the codegen contract's quoted strings.
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"type\": \"IsKeyDown\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"key\": \"space\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"type\": \"IsMouseButtonDown\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"button\": \"left\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, text1, "\"type\": \"GetMouseX\"") != null);
+
+        // Load → save is byte-stable (these carry only string / no extras,
+        // so there's no numeric normalisation to settle).
+        var doc2 = try flow_io.parse(a, text1);
+        defer doc2.deinit();
+        const text2 = try flow_io.render(a, doc2);
+        defer a.free(text2);
+        try expect.toBeTrue(std.mem.eql(u8, text1, text2));
+
+        // The `key` / `button` fields persist across the load → save cycle.
+        var saw_key = false;
+        var saw_button = false;
+        for (doc2.nodes) |n| {
+            if (std.mem.eql(u8, n.type_name, "IsKeyDown")) {
+                const v = flow_io.extraValue(n, "key") orelse continue;
+                saw_key = std.mem.eql(u8, v, "\"space\"");
+            } else if (std.mem.eql(u8, n.type_name, "IsMouseButtonDown")) {
+                const v = flow_io.extraValue(n, "button") orelse continue;
+                saw_button = std.mem.eql(u8, v, "\"left\"");
+            }
+        }
+        try expect.toBeTrue(saw_key);
+        try expect.toBeTrue(saw_button);
+    }
+
+    // ── Switch case-output derivation (#199) ──
+    //
+    // A Switch's cases are dynamic, so the editor derives how many
+    // `case<N>` exec outputs to draw from the exec edges already wired
+    // from the node, plus one spare slot, plus an always-present
+    // `default`. `switchCaseOutputCount` returns just the `case<N>`
+    // count (the renderer draws `case0`..`case<count-1>` then default).
+
+    test "caseIndexOf parses well-formed case pins and rejects others" {
+        try expect.toBeTrue(flow_doc.caseIndexOf("case0").? == 0);
+        try expect.toBeTrue(flow_doc.caseIndexOf("case7").? == 7);
+        try expect.toBeTrue(flow_doc.caseIndexOf("case42").? == 42);
+        // Non-case exec pins and garbage yield null.
+        try expect.toBeTrue(flow_doc.caseIndexOf("default") == null);
+        try expect.toBeTrue(flow_doc.caseIndexOf("then") == null);
+        try expect.toBeTrue(flow_doc.caseIndexOf("case") == null);
+        try expect.toBeTrue(flow_doc.caseIndexOf("casex") == null);
+        try expect.toBeTrue(flow_doc.caseIndexOf("case1x") == null);
+    }
+
+    test "switchCaseOutputCount: no exec edges yields just the spare case0" {
+        const none: []const flow_io.ExecEdge = &.{};
+        // A brand-new Switch (no wired arms) shows one spare `case0`
+        // (plus `default`, which the renderer always adds).
+        try expect.toBeTrue(flow_doc.switchCaseOutputCount(5, none) == 1);
+    }
+
+    test "switchCaseOutputCount: contiguous wired cases get one spare" {
+        // case0 + case1 wired → renders case0, case1, case2 (spare).
+        const edges = [_]flow_io.ExecEdge{
+            .{ .from_node = 5, .from_pin = "case0", .to_node = 6 },
+            .{ .from_node = 5, .from_pin = "case1", .to_node = 7 },
+        };
+        try expect.toBeTrue(flow_doc.switchCaseOutputCount(5, &edges) == 3);
+    }
+
+    test "switchCaseOutputCount: sparse wired cases fill the gap plus a spare" {
+        // case0 + case2 wired (case1 unwired) → highest is 2 → renders
+        // case0, case1, case2 + case3 (spare) = 4 case outputs.
+        const edges = [_]flow_io.ExecEdge{
+            .{ .from_node = 5, .from_pin = "case0", .to_node = 6 },
+            .{ .from_node = 5, .from_pin = "case2", .to_node = 8 },
+        };
+        try expect.toBeTrue(flow_doc.switchCaseOutputCount(5, &edges) == 4);
+    }
+
+    test "switchCaseOutputCount: huge case index saturates, never overflows (bugbot)" {
+        // A hand-edited `case<near-u32-max>` pin must not overflow the
+        // `+ 1` adds — that would panic in safe builds before the clamp.
+        // Reaching this assertion (no panic) IS the regression guard.
+        const edges = [_]flow_io.ExecEdge{
+            .{ .from_node = 5, .from_pin = "case4294967295", .to_node = 6 },
+        };
+        try expect.toBeTrue(flow_doc.switchCaseOutputCount(5, &edges) <= 64);
+    }
+
+    test "switchCaseOutputCount: ignores edges from other nodes and non-case pins" {
+        const edges = [_]flow_io.ExecEdge{
+            // Another Switch's case — must not bleed into node 5's count.
+            .{ .from_node = 9, .from_pin = "case3", .to_node = 6 },
+            // node 5's `default` arm is not a `case<N>`, so it doesn't
+            // raise the case count.
+            .{ .from_node = 5, .from_pin = "default", .to_node = 7 },
+        };
+        // node 5 has no wired `case<N>` → just the spare case0.
+        try expect.toBeTrue(flow_doc.switchCaseOutputCount(5, &edges) == 1);
+    }
+
+    test "switchCaseOutputCount: clamps an absurd hand-edited index" {
+        const edges = [_]flow_io.ExecEdge{
+            .{ .from_node = 5, .from_pin = "case100000", .to_node = 6 },
+        };
+        // Bounded so a pathological file can't request thousands of pins.
+        try expect.toBeTrue(flow_doc.switchCaseOutputCount(5, &edges) == 64);
     }
 };
 
