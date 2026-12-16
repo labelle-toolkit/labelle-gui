@@ -2956,6 +2956,13 @@ pub const ProjectFileTests = struct {
         try t.expect(project.removedBackendFromRepo("github.com/labelle-toolkit/labelle-bgfx") == null);
         try t.expect(project.removedBackendFromRepo("github.com/me/labelle-raylib-fork") == null);
         try t.expect(project.removedBackendFromRepo("") == null);
+        // A `#sha` revision suffix, as labelle-assembler#991 drops it.
+        try t.expectEqualStrings("raylib", project.removedBackendFromRepo("github.com/labelle-toolkit/labelle-raylib#deadbeef").?);
+        try t.expectEqualStrings("sokol", project.removedBackendFromRepo("https://github.com/labelle-toolkit/labelle-sokol.git#v0.3.0").?);
+        // A `local:` checkout, backslash-separated with a trailing one.
+        try t.expectEqualStrings("sokol", project.removedBackendFromRepo("local:C:\\src\\Labelle-Sokol\\").?);
+        // A `local:` path keeps its `?`/`#`, as the assembler's does.
+        try t.expect(project.removedBackendFromRepo("local:/src/labelle-raylib#x") == null);
     }
 
     test "loadProject keeps a third-party backend_package named like a removed backend (#226)" {

@@ -637,23 +637,39 @@ fn findRemovedBackendPackage(arena: std.mem.Allocator, raw: []const u8) !?Remove
 }
 
 /// The removed backend a `.backend_package` `.repo` points at (labelle-gui
-/// #226): its last path segment is `labelle-<name>` for a removed `<name>`,
-/// as labelle-assembler's `removed_backends.lookupPackage` matches it. The
-/// package's `.name` is not looked at: a third-party override may be called
-/// `raylib`, and a pin to `labelle-raylib` may have any name. Before the
-/// match, a trailing `/`, a `?query`, a `.git` suffix and the case are
-/// normalised away (the spellings of labelle-assembler#949).
+/// #226): its last path segment is `labelle-<name>` for a removed `<name>`.
+/// The package's `.name` is not looked at: a third-party override may be
+/// called `raylib`, and a pin to `labelle-raylib` may have any name.
+///
+/// A step-for-step port of labelle-assembler's `removed_backends.lookupRepo`
+/// (after assembler#991, which closed #949), so both refuse exactly the same
+/// spellings: `config.normalizeRemote` drops a `git+` prefix, a scheme, a
+/// `?ref=`/`#sha` suffix, trailing slashes and a `.git` suffix (a `local:`
+/// path is left verbatim); then trailing `/` or `\` and a `.git` suffix in
+/// any case are trimmed, and the last segment (after `/`, `\` or `:`) is
+/// matched case-insensitively. Any owner matches.
 pub fn removedBackendFromRepo(repo: []const u8) ?[]const u8 {
     var r = repo;
-    if (std.mem.indexOfScalar(u8, r, '?')) |q| r = r[0..q];
-    r = std.mem.trimEnd(u8, r, "/");
-    var last = r[(if (std.mem.lastIndexOfAny(u8, r, "/:")) |j| j + 1 else 0)..];
-    if (last.len >= 4 and std.ascii.eqlIgnoreCase(last[last.len - 4 ..], ".git")) last = last[0 .. last.len - 4];
+    if (!std.mem.startsWith(u8, r, "local:")) {
+        if (std.ascii.startsWithIgnoreCase(r, "git+")) r = r["git+".len..];
+        inline for (.{ "https://", "http://", "git://", "ssh://" }) |scheme| {
+            if (std.ascii.startsWithIgnoreCase(r, scheme)) {
+                r = r[scheme.len..];
+                break;
+            }
+        }
+        if (std.mem.indexOfAny(u8, r, "?#")) |i| r = r[0..i];
+        while (r.len > 0 and r[r.len - 1] == '/') r = r[0 .. r.len - 1];
+        if (std.mem.endsWith(u8, r, ".git")) r = r[0 .. r.len - ".git".len];
+    }
+    while (r.len > 0 and (r[r.len - 1] == '/' or r[r.len - 1] == '\\')) r = r[0 .. r.len - 1];
+    if (std.ascii.endsWithIgnoreCase(r, ".git")) r = r[0 .. r.len - ".git".len];
+    const last = r[(if (std.mem.lastIndexOfAny(u8, r, "/\\:")) |j| j + 1 else 0)..];
     const prefix = "labelle-";
-    if (last.len <= prefix.len or !std.ascii.eqlIgnoreCase(last[0..prefix.len], prefix)) return null;
-    const tail = last[prefix.len..];
+    if (!std.ascii.startsWithIgnoreCase(last, prefix)) return null;
+    const name = last[prefix.len..];
     for (removed_backends) |removed| {
-        if (std.ascii.eqlIgnoreCase(tail, removed)) return removed;
+        if (std.ascii.eqlIgnoreCase(removed, name)) return removed;
     }
     return null;
 }
