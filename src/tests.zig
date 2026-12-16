@@ -2898,6 +2898,52 @@ pub const ProjectFileTests = struct {
         }
     }
 
+    // labelle-gui#223: sokol was removed from `Backend` too (#219). Its
+    // projects open on the default backend the same way, and a
+    // `.backend_package` pinned to labelle-sokol is dropped.
+    test "loadProject opens a sokol project on bgfx with a notice" {
+        const allocator = std.testing.allocator;
+        const temp_dir = try createTempDir(allocator);
+        defer deleteTempDir(allocator, temp_dir);
+
+        const labelle_path = try std.fs.path.join(allocator, &.{ temp_dir, "project.labelle" });
+        defer allocator.free(labelle_path);
+
+        const legacy =
+            \\.{
+            \\    .name = "legacy_sokol",
+            \\    .backend = .sokol,
+            \\    .backend_package = .{ .name = "sokol", .repo = "github.com/labelle-toolkit/labelle-sokol", .version = "0.3.0" },
+            \\    .ecs = .zig_ecs,
+            \\}
+            \\
+        ;
+        std.Io.Dir.cwd().writeFile(io_global.io(), .{
+            .sub_path = labelle_path,
+            .data = legacy,
+        }) catch unreachable;
+
+        {
+            var pm = project.ProjectManager.init(allocator);
+            defer pm.deinit();
+            try pm.loadProject(temp_dir);
+
+            const proj = pm.current_project.?;
+            try expect.equal(proj.config.backend, .bgfx);
+            try expect.toBeTrue(std.mem.eql(u8, proj.config.name, "legacy_sokol"));
+            try expect.toBeTrue(proj.is_dirty);
+            const notice = proj.load_notice orelse return error.TestExpectedNotice;
+            try expect.toBeTrue(std.mem.indexOf(u8, notice, "sokol backend was removed") != null);
+            try expect.toBeTrue(std.mem.indexOf(u8, notice, "bgfx") != null);
+            try pm.saveProject(temp_dir);
+        }
+
+        const content = try std.Io.Dir.cwd().readFileAlloc(io_global.io(), labelle_path, allocator, .limited(1024 * 1024));
+        defer allocator.free(content);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "    .backend = .bgfx,") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "labelle-sokol") == null);
+    }
+
     test "loadProject still refuses an unknown backend" {
         const allocator = std.testing.allocator;
         const temp_dir = try createTempDir(allocator);
