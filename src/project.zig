@@ -629,11 +629,33 @@ fn findRemovedBackend(raw: []const u8) ?RemovedBackend {
 fn findRemovedBackendPackage(arena: std.mem.Allocator, raw: []const u8) !?RemovedBackend {
     const field = findTopLevelField(raw, "backend_package") orelse return null;
     const value = try arena.dupeZ(u8, raw[field.value_start..field.value_end]);
-    const package = std.zon.parse.fromSliceAlloc(struct { name: []const u8 }, arena, value, null, .{
+    const package = std.zon.parse.fromSliceAlloc(struct { repo: []const u8 = "" }, arena, value, null, .{
         .ignore_unknown_fields = true,
     }) catch return null;
-    const name = removedBackendName(package.name) orelse return null;
+    const name = removedBackendFromRepo(package.repo) orelse return null;
     return .{ .name = name, .start = field.start, .end = field.end };
+}
+
+/// The removed backend a `.backend_package` `.repo` points at (labelle-gui
+/// #226): its last path segment is `labelle-<name>` for a removed `<name>`,
+/// as labelle-assembler's `removed_backends.lookupPackage` matches it. The
+/// package's `.name` is not looked at: a third-party override may be called
+/// `raylib`, and a pin to `labelle-raylib` may have any name. Before the
+/// match, a trailing `/`, a `?query`, a `.git` suffix and the case are
+/// normalised away (the spellings of labelle-assembler#949).
+pub fn removedBackendFromRepo(repo: []const u8) ?[]const u8 {
+    var r = repo;
+    if (std.mem.indexOfScalar(u8, r, '?')) |q| r = r[0..q];
+    r = std.mem.trimEnd(u8, r, "/");
+    var last = r[(if (std.mem.lastIndexOfAny(u8, r, "/:")) |j| j + 1 else 0)..];
+    if (last.len >= 4 and std.ascii.eqlIgnoreCase(last[last.len - 4 ..], ".git")) last = last[0 .. last.len - 4];
+    const prefix = "labelle-";
+    if (last.len <= prefix.len or !std.ascii.eqlIgnoreCase(last[0..prefix.len], prefix)) return null;
+    const tail = last[prefix.len..];
+    for (removed_backends) |removed| {
+        if (std.ascii.eqlIgnoreCase(tail, removed)) return removed;
+    }
+    return null;
 }
 
 fn skipWhitespace(raw: []const u8, i: *usize) void {
