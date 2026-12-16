@@ -50,7 +50,7 @@ pub const default_backend: Backend = .bgfx;
 /// `default_backend` instead, drops a top-level `.backend_package` named
 /// after a removed backend, marks the project dirty and sets
 /// `Project.load_notice`.
-pub const removed_backends = [_][]const u8{"raylib"};
+pub const removed_backends = [_][]const u8{ "raylib", "sokol" };
 
 /// Mirrors `labelle-assembler`'s `config.EcsChoice`.
 pub const EcsChoice = enum { mock, zig_ecs, zflecs, mr_ecs };
