@@ -443,7 +443,7 @@ pub const PreviewSession = struct {
     /// The labelle CLI's `run` subcommand doesn't define a
     /// `--preview-mode` flag (verified `labelle --help` — only
     /// `--timeout`, `--scene`, `--platform`, `--optimize`,
-    /// `--target`, `-- <args>`). The assembler-generated
+    /// `-- <args>`). The assembler-generated
     /// game's main reads `LABELLE_PREVIEW` env var instead. Setting
     /// the env in the parent process before spawning makes the
     /// child + CLI subprocess + game subprocess all inherit it
