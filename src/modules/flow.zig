@@ -502,12 +502,10 @@ pub fn saveFlow(s: *FlowState, app: *App) void {
 /// render time from `pulse_started_ms`. Calling again with the same
 /// or a different id restarts the fade — back-to-back step traces
 /// re-pulse without trailing.
-// std.time.milliTimestamp was removed in Zig 0.16. Use clock_gettime
-// directly — matches the pattern in src/tests.zig timestampSeconds.
+// std.time.milliTimestamp was removed in Zig 0.16. `std.Io.Clock` works on
+// every OS; `clock_gettime` doesn't exist on Windows (#230).
 fn nowMillis() i64 {
-    var ts: std.posix.timespec = undefined;
-    _ = std.posix.system.clock_gettime(.REALTIME, &ts);
-    return @as(i64, ts.sec) * 1000 + @divTrunc(ts.nsec, 1_000_000);
+    return std.Io.Clock.real.now(io_global.io()).toMilliseconds();
 }
 
 pub fn pulseNode(s: *FlowState, node_id: u32) void {
