@@ -192,7 +192,7 @@ pub const TreeView = struct {
 
             // Build folder path on stack
             var folder_path_buf: [path_buf_size:0]u8 = undefined;
-            const folder_path = std.fmt.bufPrintZ(&folder_path_buf, "{s}/{s}", .{ base_path, folder_name }) catch continue;
+            const folder_path = std.mem.printSentinel(&folder_path_buf, "{s}/{s}", .{ base_path, folder_name }, 0) catch continue;
 
             if (self.renderDirectoryRow(folder_path, folder_name, managed_paths, components_prefix, prefabs_prefix, atlas_index)) {
                 file_selected = true;
@@ -222,10 +222,11 @@ pub const TreeView = struct {
         const caret = if (is_open_state) icons.FA_CARET_DOWN else icons.FA_CARET_RIGHT;
 
         var label_buf: [512:0]u8 = undefined;
-        const label = std.fmt.bufPrintZ(
+        const label = std.mem.printSentinel(
             &label_buf,
             "{s}{s} {s}",
             .{ caret, FolderIcons.folder, display_name },
+            0,
         ) catch return false;
 
         zgui.pushStrIdZ(folder_path);
@@ -299,7 +300,7 @@ pub const TreeView = struct {
             // children of different parents — e.g. scenes/enemies vs
             // prefabs/enemies — get distinct open/closed state).
             var full_path_buf: [path_buf_size:0]u8 = undefined;
-            const full_path = std.fmt.bufPrintZ(&full_path_buf, "{s}/{s}", .{ folder_path, file_entry.name }) catch continue;
+            const full_path = std.mem.printSentinel(&full_path_buf, "{s}/{s}", .{ folder_path, file_entry.name }, 0) catch continue;
 
             // Skip subdirectories that are already top-level entries.
             if (file_entry.is_directory) {
@@ -330,10 +331,11 @@ pub const TreeView = struct {
                 // caret would be). Matches the VS Code-style file tree
                 // alignment: file icon column == directory caret column,
                 // file name column == directory folder-icon column.
-                const label = std.fmt.bufPrintZ(
+                const label = std.mem.printSentinel(
                     &label_buf,
                     "{s} {s}",
                     .{ FolderIcons.file, file_entry.name },
+                    0,
                 ) catch continue;
 
                 zgui.pushStrIdZ(full_path);
@@ -417,10 +419,11 @@ pub const TreeView = struct {
         const caret = if (is_open_state) icons.FA_CARET_DOWN else icons.FA_CARET_RIGHT;
 
         var label_buf: [512:0]u8 = undefined;
-        const label = std.fmt.bufPrintZ(
+        const label = std.mem.printSentinel(
             &label_buf,
             "{s}{s} {s}",
             .{ caret, FolderIcons.file, display_name },
+            0,
         ) catch return;
 
         zgui.pushStrIdZ(full_path);
@@ -447,10 +450,11 @@ pub const TreeView = struct {
         // stale.
         for (a.sorted_frame_keys) |sprite_name| {
             var row_buf: [512:0]u8 = undefined;
-            const row_label = std.fmt.bufPrintZ(
+            const row_label = std.mem.printSentinel(
                 &row_buf,
                 "{s} {s}",
                 .{ FolderIcons.file, sprite_name },
+                0,
             ) catch continue;
             // The sprite row is non-actionable on click (no associated
             // file to open) — its sole purpose is being a drag source

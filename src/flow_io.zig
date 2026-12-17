@@ -1507,7 +1507,7 @@ pub fn render(child_allocator: std.mem.Allocator, doc: FlowDoc) ![]u8 {
         try out.appendSlice(a, indent_unit);
         try out.appendSlice(a, "\"variables\": [\n");
         for (doc.variables, 0..) |v, i| {
-            try out.appendSlice(a, indent_unit ** 2);
+            try out.appendSlice(a, indent_unit ++ indent_unit);
             try out.appendSlice(a, "{ \"name\": ");
             try writeJsonString(a, &out, v.name);
             try out.appendSlice(a, ", \"type\": ");
@@ -1527,7 +1527,7 @@ pub fn render(child_allocator: std.mem.Allocator, doc: FlowDoc) ![]u8 {
         try out.appendSlice(a, indent_unit);
         try out.appendSlice(a, "\"params\": [\n");
         for (doc.params, 0..) |p, i| {
-            try out.appendSlice(a, indent_unit ** 2);
+            try out.appendSlice(a, indent_unit ++ indent_unit);
             try out.appendSlice(a, "{ \"name\": ");
             try writeJsonString(a, &out, p.name);
             try out.appendSlice(a, ", \"type\": ");
@@ -1579,7 +1579,7 @@ pub fn render(child_allocator: std.mem.Allocator, doc: FlowDoc) ![]u8 {
     } else {
         try out.append(a, '\n');
         for (doc.edges, 0..) |e, i| {
-            try out.appendSlice(a, indent_unit ** 2);
+            try out.appendSlice(a, indent_unit ++ indent_unit);
             try out.print(a, "{{ \"from\": {{ \"node\": {d}, \"pin\": ", .{e.from_node});
             try writeJsonString(a, &out, e.from_pin);
             try out.print(a, " }}, \"to\": {{ \"node\": {d}, \"pin\": ", .{e.to_node});
@@ -1607,7 +1607,7 @@ pub fn render(child_allocator: std.mem.Allocator, doc: FlowDoc) ![]u8 {
         try out.appendSlice(a, indent_unit);
         try out.appendSlice(a, "\"exec_edges\": [\n");
         for (sorted, 0..) |x, i| {
-            try out.appendSlice(a, indent_unit ** 2);
+            try out.appendSlice(a, indent_unit ++ indent_unit);
             try out.print(a, "{{ \"from\": {{ \"node\": {d}, \"pin\": ", .{x.from_node});
             try writeJsonString(a, &out, x.from_pin);
             try out.print(a, " }}, \"to\": {{ \"node\": {d} }} }}", .{x.to_node});
@@ -1627,7 +1627,7 @@ pub fn render(child_allocator: std.mem.Allocator, doc: FlowDoc) ![]u8 {
         try out.appendSlice(a, indent_unit);
         try out.appendSlice(a, "\"comments\": [\n");
         for (doc.comments, 0..) |c, i| {
-            try out.appendSlice(a, indent_unit ** 2);
+            try out.appendSlice(a, indent_unit ++ indent_unit);
             try out.appendSlice(a, "{ \"text\": ");
             try writeJsonString(a, &out, c.text);
             try out.appendSlice(a, ", \"x\": ");
@@ -1671,7 +1671,7 @@ fn execEdgeLessThan(_: void, x: ExecEdge, y: ExecEdge) bool {
 }
 
 fn renderNode(a: std.mem.Allocator, out: *std.ArrayList(u8), n: Node) !void {
-    try out.appendSlice(a, indent_unit ** 2);
+    try out.appendSlice(a, indent_unit ++ indent_unit);
     try out.print(a, "{{ \"id\": {d}, \"type\": ", .{n.id});
     try writeJsonString(a, out, n.type_name);
 

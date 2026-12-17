@@ -203,7 +203,7 @@ pub fn loadFromPaths(
 ) !Atlas {
     // Decode PNG. zstbi-backed; runs on the main thread for now —
     // editor atlases are small enough that synchronous load is fine.
-    const tex_path_z = try allocator.dupeZ(u8, tex_path);
+    const tex_path_z = try allocator.dupeSentinel(u8, tex_path, 0);
     defer allocator.free(tex_path_z);
     var img = try zstbi.Image.loadFromFile(tex_path_z, 4); // force RGBA
     defer img.deinit();

@@ -1,6 +1,5 @@
 /// Application configuration constants
 /// UI layout and styling values used across the application
-
 pub const ui = struct {
     /// Width of the left sidebar panel in pixels
     pub const sidebar_width: f32 = 250.0;

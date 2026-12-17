@@ -150,7 +150,7 @@ pub const App = struct {
     /// `preview` panel module reads its state for the status line.
     preview: preview.PreviewSession,
 
-    status_message: [STATUS_BUF_LEN]u8 = [_]u8{0} ** STATUS_BUF_LEN,
+    status_message: [STATUS_BUF_LEN]u8 = @splat(0),
     status_timer: f32 = 0,
 
     /// Toggled by the View menu, the Build menu, and the Compiler Output
@@ -210,7 +210,7 @@ pub const App = struct {
     /// Sticky search-filter buffer for the hierarchy panel. Kept in
     /// App so the filter survives panel close/reopen — same pattern
     /// as `prefab_picker_filter` on SceneState.
-    hierarchy_filter: [128:0]u8 = [_:0]u8{0} ** 128,
+    hierarchy_filter: [128:0]u8 = @splat(0),
 
     /// Phase 3 (#84): Entity Inspector panel toggle.
     show_entity_inspector: bool = false,
@@ -284,7 +284,7 @@ pub const App = struct {
     sidebar_width: f32 = config.ui.sidebar_width,
 
     show_new_scene_dialog: bool = false,
-    new_scene_name: [SCENE_NAME_BUF_LEN:0]u8 = [_:0]u8{0} ** SCENE_NAME_BUF_LEN,
+    new_scene_name: [SCENE_NAME_BUF_LEN:0]u8 = @splat(0),
     show_dpi_warning: bool = false,
 
     show_preferences: bool = false,
@@ -1175,7 +1175,7 @@ pub const App = struct {
             // the label prefix; smaller buffers silently dropped the
             // tab when pointed at deeply-nested project paths.
             var label_buf: [std.fs.max_path_bytes + 256]u8 = undefined;
-            const label = std.fmt.bufPrintZ(&label_buf, "{s}##{s}", .{ tab.displayName(), tab.path() }) catch continue;
+            const label = std.mem.printSentinel(&label_buf, "{s}##{s}", .{ tab.displayName(), tab.path() }, 0) catch continue;
 
             var open: bool = true;
             // `set_selected` is one-shot in ImGui — fire it only when
@@ -1224,5 +1224,4 @@ pub const App = struct {
         }
         zgui.end();
     }
-
 };

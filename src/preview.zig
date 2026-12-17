@@ -460,7 +460,7 @@ pub const PreviewSession = struct {
         errdefer self.stop();
 
         var addr_buf: [32]u8 = undefined;
-        const addr_str = std.fmt.bufPrintZ(&addr_buf, "127.0.0.1:{d}", .{self.port.?}) catch
+        const addr_str = std.mem.printSentinel(&addr_buf, "127.0.0.1:{d}", .{self.port.?}, 0) catch
             return error.OutOfMemory;
 
         // Build an env Map by cloning the current process environ
@@ -952,7 +952,7 @@ pub const PreviewSession = struct {
         if (self.inbox.items.len < total) return false; // Wait for more.
 
         const payload = self.inbox.items[binary_header_bytes..total];
-        const kind: BinaryFrameKind = @enumFromInt(kind_byte);
+        const kind: BinaryFrameKind = @fromBackingInt(@intCast(kind_byte));
         self.handleBinaryFrame(kind, payload);
 
         // Consume the frame.
@@ -1204,7 +1204,7 @@ pub const PreviewSession = struct {
                 break :blk std.fmt.bufPrint(&reason_buf, "labelle exited (code {d})", .{exit_code}) catch "labelle exited";
             } else if (std.posix.W.IFSIGNALED(status_u32)) {
                 const sig = std.posix.W.TERMSIG(status_u32);
-                break :blk std.fmt.bufPrint(&reason_buf, "labelle killed by signal {d}", .{@intFromEnum(sig)}) catch "labelle killed";
+                break :blk std.fmt.bufPrint(&reason_buf, "labelle killed by signal {d}", .{@backingInt(sig)}) catch "labelle killed";
             } else {
                 // Stopped/continued statuses don't fit the "child
                 // exited" exit-decoding contract. The kernel

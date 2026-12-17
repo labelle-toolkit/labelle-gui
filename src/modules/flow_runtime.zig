@@ -27,14 +27,14 @@ const max_log_entries: usize = 16;
 const max_flow_name_bytes: usize = 96;
 
 pub const LogEntry = struct {
-    flow_name: [max_flow_name_bytes]u8 = [_]u8{0} ** max_flow_name_bytes,
+    flow_name: [max_flow_name_bytes]u8 = @splat(0),
     flow_name_len: usize = 0,
     node_id: u32 = 0,
 };
 
 pub const FlowRuntime = struct {
     /// Input buffer for the "Subscribe to ..." form.
-    flow_name_input: [max_flow_name_bytes:0]u8 = [_:0]u8{0} ** max_flow_name_bytes,
+    flow_name_input: [max_flow_name_bytes:0]u8 = @splat(0),
     /// Names the editor has subscribed to in the current session.
     /// Sized for a handful of flows — preview's typical workload is
     /// one or two flows under observation at once.
@@ -42,7 +42,7 @@ pub const FlowRuntime = struct {
     /// Rolling log of recent `node_entered` arrivals — newest at index
     /// `log_head - 1 (mod max)`. Drawn as a small read-only window so
     /// the user can see frames arriving even without a flow tab open.
-    log: [max_log_entries]LogEntry = [_]LogEntry{.{}} ** max_log_entries,
+    log: [max_log_entries]LogEntry = @splat(.{}),
     log_count: usize = 0,
     log_head: usize = 0,
 

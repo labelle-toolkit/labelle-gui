@@ -65,7 +65,7 @@ pub fn resolveFrame(a: *const atlas.Atlas, frame: atlas.Frame) ?Resolved {
     // backend to read the raw handle in `tex_id` directly — exactly
     // what we want for atlas textures we manage ourselves.
     return .{
-        .tex_ref = .{ .tex_data = null, .tex_id = @enumFromInt(@as(u64, a.texture_id)) },
+        .tex_ref = .{ .tex_data = null, .tex_id = @fromBackingInt(@intCast(@as(u64, a.texture_id))) },
         .uv0 = uv0,
         .uv1 = uv1,
         .frame_w = frame.w,
@@ -135,7 +135,7 @@ fn textFallbackButton(str_id: [:0]const u8, sprite_name: []const u8, w: f32, h: 
     // and would render a button with no visible text.
     var label_buf: [512]u8 = undefined;
     const visible = if (sprite_name.len == 0) "(sprite)" else sprite_name;
-    const label = std.fmt.bufPrintZ(&label_buf, "{s}##{s}", .{ visible, str_id }) catch
-        std.fmt.bufPrintZ(&label_buf, "{s}", .{visible}) catch "(sprite)";
+    const label = std.mem.printSentinel(&label_buf, "{s}##{s}", .{ visible, str_id }, 0) catch
+        std.mem.printSentinel(&label_buf, "{s}", .{visible}, 0) catch "(sprite)";
     return zgui.button(label, .{ .w = w, .h = h });
 }

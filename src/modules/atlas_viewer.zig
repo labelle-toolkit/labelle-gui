@@ -179,7 +179,7 @@ fn renderSpriteList(app: *App, v: *AtlasViewer, cur: *const atlas.Atlas) void {
     var lbl: [544]u8 = undefined;
     for (names.items) |name| {
         const selected = std.mem.eql(u8, name, v.selectedSprite());
-        const z = std.fmt.bufPrintZ(&lbl, "{s}", .{name}) catch continue;
+        const z = std.mem.printSentinel(&lbl, "{s}", .{name}, 0) catch continue;
         if (zgui.selectable(z, .{ .selected = selected })) v.setSprite(name);
     }
     zgui.endChild();
@@ -223,7 +223,7 @@ fn renderSheet(v: *AtlasViewer, cur: *const atlas.Atlas) void {
 
     const tex_ref: zgui.TextureRef = .{
         .tex_data = null,
-        .tex_id = @enumFromInt(@as(u64, cur.texture_id)),
+        .tex_id = @fromBackingInt(@intCast(@as(u64, cur.texture_id))),
     };
     zgui.image(tex_ref, .{ .w = sheet_w, .h = sheet_h });
 

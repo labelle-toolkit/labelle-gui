@@ -429,11 +429,11 @@ pub fn main() !void {
         const scene_path = try std.fmt.bufPrint(&scene_path_buf, "{s}/scenes/scene_with_sprite.jsonc", .{tmp});
         try std.Io.Dir.cwd().writeFile(io_global.io(), .{
             .sub_path = scene_path,
-            .data = 
+            .data =
             \\[
             \\    { "prefab": "coin", "Position": { "x": 1, "y": 2 }, "Sprite": { "sprite_name": "coin" } }
             \\]
-        ,
+            ,
         });
     }
 
@@ -454,7 +454,7 @@ pub fn main() !void {
             \\        _ = dt;
             \\    }
             \\}
-        ,
+            ,
         });
     }
 
@@ -489,7 +489,7 @@ pub fn main() !void {
             \\  ],
             \\  "edges": []
             \\}
-        ,
+            ,
         });
     }
     {
@@ -514,7 +514,7 @@ pub fn main() !void {
             \\  ],
             \\  "edges": []
             \\}
-        ,
+            ,
         });
     }
     {
@@ -538,7 +538,7 @@ pub fn main() !void {
             \\  ],
             \\  "edges": []
             \\}
-        ,
+            ,
         });
     }
 
@@ -551,7 +551,7 @@ pub fn main() !void {
         const prefab_path = try std.fmt.bufPrint(&prefab_path_buf, "{s}/prefabs/coin.jsonc", .{tmp});
         try std.Io.Dir.cwd().writeFile(io_global.io(), .{
             .sub_path = prefab_path,
-            .data = 
+            .data =
             \\{
             \\    "Sprite": { "sprite_name": "coin", "pivot": "center" },
             \\    "Coin": {},
@@ -559,7 +559,7 @@ pub fn main() !void {
             \\        { "Sprite": { "sprite_name": "deco" }, "Position": { "x": 1, "y": 2 } }
             \\    ]
             \\}
-        ,
+            ,
         });
     }
 

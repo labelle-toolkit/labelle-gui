@@ -27,7 +27,7 @@ pub const min_h: f32 = 240;
 /// copied into a fixed buffer so the receiver doesn't depend on
 /// ImGui's payload buffer staying alive past the accept callback.
 pub const ComponentDrop = struct {
-    name_buf: [dnd.PAYLOAD_NAME_CAP]u8 = [_]u8{0} ** dnd.PAYLOAD_NAME_CAP,
+    name_buf: [dnd.PAYLOAD_NAME_CAP]u8 = @splat(0),
     name_len: u8 = 0,
 
     pub fn name(self: *const ComponentDrop) []const u8 {
@@ -42,7 +42,7 @@ pub const ComponentDrop = struct {
 /// world-space coordinate so the caller can place the new entity
 /// where the cursor released.
 pub const PrefabDrop = struct {
-    name_buf: [dnd.PAYLOAD_NAME_CAP]u8 = [_]u8{0} ** dnd.PAYLOAD_NAME_CAP,
+    name_buf: [dnd.PAYLOAD_NAME_CAP]u8 = @splat(0),
     name_len: u8 = 0,
     world: [2]f32 = .{ 0, 0 },
 
