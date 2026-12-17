@@ -58,6 +58,12 @@ extern "c" fn waitpid(pid: c_int, status: ?*c_int, options: c_int) c_int;
 /// re-export the value as a Zig constant).
 const WNOHANG: c_int = 1;
 
+/// The preview session speaks POSIX: libc sockets with `fcntl`, `waitpid`,
+/// `environ`. On Windows a session can't start (`error.UnsupportedOs`) and
+/// stays idle, and the functions that would touch those calls return early
+/// at comptime, so the editor itself builds and runs there (#230).
+const preview_supported = builtin.os.tag != .windows;
+
 fn libcErrno() c_int {
     return if (builtin.os.tag == .macos) __error().* else __errno_location().*;
 }
@@ -97,6 +103,8 @@ pub const PreviewError = error{
     ListenFailed,
     AlreadyRunning,
     OutOfMemory,
+    /// Live preview isn't implemented on this OS (Windows, #230).
+    UnsupportedOs,
 };
 
 pub const Hello = struct {
@@ -371,6 +379,7 @@ pub const PreviewSession = struct {
     /// hook — production callers go through `start` which also
     /// spawns the engine subprocess.
     pub fn bindListener(self: *Self) PreviewError!void {
+        if (comptime !preview_supported) return error.UnsupportedOs;
         if (self.state != .idle and self.state != .stopped and self.state != .crashed) {
             return error.AlreadyRunning;
         }
@@ -514,6 +523,8 @@ pub const PreviewSession = struct {
     /// Idempotent — safe to call from `.idle` or after a previous
     /// `.crashed`/`.stopped` landing.
     pub fn stop(self: *Self) void {
+        // Nothing to undo: on Windows a session never starts.
+        if (comptime !preview_supported) return;
         // Symmetric with `start()`'s setenv. Multiple stops are safe
         // (unsetenv on an unset var is a no-op).
         _ = unsetenv("LABELLE_PREVIEW");
@@ -544,6 +555,7 @@ pub const PreviewSession = struct {
 
     /// Drives the state machine. Call once per editor frame.
     pub fn poll(self: *Self) void {
+        if (comptime !preview_supported) return;
         // Drain subprocess stderr opportunistically. Always safe; if
         // the child piped stderr we'll see crash output the panel
         // can surface.
@@ -1320,10 +1332,10 @@ pub const PreviewSession = struct {
     }
 };
 
+/// Monotonic milliseconds. `std.Io.Clock` rather than `clock_gettime`,
+/// which Windows doesn't have (#230).
 fn nowMs() i64 {
-    var ts: std.posix.timespec = undefined;
-    _ = std.posix.system.clock_gettime(.MONOTONIC, &ts);
-    return @as(i64, ts.sec) * 1000 + @divTrunc(@as(i64, ts.nsec), 1_000_000);
+    return std.Io.Clock.awake.now(io_global.io()).toMilliseconds();
 }
 
 comptime {

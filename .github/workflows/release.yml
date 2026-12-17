@@ -3,15 +3,41 @@ name: Release
 on:
   release:
     types: [created]
+  # Builds and packages every artifact without uploading, to check the
+  # release builds without making a release.
+  workflow_dispatch:
 
 jobs:
   build-linux:
     runs-on: ubuntu-latest
     name: Build Linux
 
+    # build.zig.zon depends on `../labelle-engine`, which depends on
+    # `../labelle-core`: check all three out side by side, as ci.yml does,
+    # and run every step inside labelle-gui (#230).
+    defaults:
+      run:
+        working-directory: labelle-gui
+
     steps:
-      - name: Checkout
+      - name: Checkout labelle-gui
         uses: actions/checkout@v4
+        with:
+          path: labelle-gui
+
+      - name: Checkout labelle-engine sibling
+        uses: actions/checkout@v4
+        with:
+          repository: labelle-toolkit/labelle-engine
+          ref: main
+          path: labelle-engine
+
+      - name: Checkout labelle-core sibling
+        uses: actions/checkout@v4
+        with:
+          repository: labelle-toolkit/labelle-core
+          ref: main
+          path: labelle-core
 
       - name: Setup Zig
         uses: mlugg/setup-zig@v2
@@ -34,17 +60,41 @@ jobs:
           cd release && tar -czvf ../labelle-gui-linux-x86_64.tar.gz .
 
       - name: Upload to Release
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v1
         with:
-          files: labelle-gui-linux-x86_64.tar.gz
+          files: labelle-gui/labelle-gui-linux-x86_64.tar.gz
 
   build-macos:
     runs-on: macos-latest
     name: Build macOS
 
+    # build.zig.zon depends on `../labelle-engine`, which depends on
+    # `../labelle-core`: check all three out side by side, as ci.yml does,
+    # and run every step inside labelle-gui (#230).
+    defaults:
+      run:
+        working-directory: labelle-gui
+
     steps:
-      - name: Checkout
+      - name: Checkout labelle-gui
         uses: actions/checkout@v4
+        with:
+          path: labelle-gui
+
+      - name: Checkout labelle-engine sibling
+        uses: actions/checkout@v4
+        with:
+          repository: labelle-toolkit/labelle-engine
+          ref: main
+          path: labelle-engine
+
+      - name: Checkout labelle-core sibling
+        uses: actions/checkout@v4
+        with:
+          repository: labelle-toolkit/labelle-core
+          ref: main
+          path: labelle-core
 
       - name: Setup Zig
         uses: mlugg/setup-zig@v2
@@ -62,17 +112,41 @@ jobs:
           cd release && zip -r ../labelle-gui-macos-x86_64.zip .
 
       - name: Upload to Release
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v1
         with:
-          files: labelle-gui-macos-x86_64.zip
+          files: labelle-gui/labelle-gui-macos-x86_64.zip
 
   build-macos-arm:
     runs-on: macos-latest
     name: Build macOS (ARM)
 
+    # build.zig.zon depends on `../labelle-engine`, which depends on
+    # `../labelle-core`: check all three out side by side, as ci.yml does,
+    # and run every step inside labelle-gui (#230).
+    defaults:
+      run:
+        working-directory: labelle-gui
+
     steps:
-      - name: Checkout
+      - name: Checkout labelle-gui
         uses: actions/checkout@v4
+        with:
+          path: labelle-gui
+
+      - name: Checkout labelle-engine sibling
+        uses: actions/checkout@v4
+        with:
+          repository: labelle-toolkit/labelle-engine
+          ref: main
+          path: labelle-engine
+
+      - name: Checkout labelle-core sibling
+        uses: actions/checkout@v4
+        with:
+          repository: labelle-toolkit/labelle-core
+          ref: main
+          path: labelle-core
 
       - name: Setup Zig
         uses: mlugg/setup-zig@v2
@@ -90,17 +164,41 @@ jobs:
           cd release && zip -r ../labelle-gui-macos-aarch64.zip .
 
       - name: Upload to Release
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v1
         with:
-          files: labelle-gui-macos-aarch64.zip
+          files: labelle-gui/labelle-gui-macos-aarch64.zip
 
   build-windows:
     runs-on: windows-latest
     name: Build Windows
 
+    # build.zig.zon depends on `../labelle-engine`, which depends on
+    # `../labelle-core`: check all three out side by side, as ci.yml does,
+    # and run every step inside labelle-gui (#230).
+    defaults:
+      run:
+        working-directory: labelle-gui
+
     steps:
-      - name: Checkout
+      - name: Checkout labelle-gui
         uses: actions/checkout@v4
+        with:
+          path: labelle-gui
+
+      - name: Checkout labelle-engine sibling
+        uses: actions/checkout@v4
+        with:
+          repository: labelle-toolkit/labelle-engine
+          ref: main
+          path: labelle-engine
+
+      - name: Checkout labelle-core sibling
+        uses: actions/checkout@v4
+        with:
+          repository: labelle-toolkit/labelle-core
+          ref: main
+          path: labelle-core
 
       - name: Setup Zig
         uses: mlugg/setup-zig@v2
@@ -119,6 +217,7 @@ jobs:
           Compress-Archive -Path release/* -DestinationPath labelle-gui-windows-x86_64.zip
 
       - name: Upload to Release
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v1
         with:
-          files: labelle-gui-windows-x86_64.zip
+          files: labelle-gui/labelle-gui-windows-x86_64.zip
