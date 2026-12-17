@@ -1,4 +1,4 @@
-.PHONY: all build test run clean release release-all release-linux release-macos release-macos-arm release-windows release-native
+.PHONY: all build test run clean release release-all release-linux release-macos-arm release-windows release-native
 
 # Default target
 all: build
@@ -24,7 +24,7 @@ release:
 	zig build -Doptimize=ReleaseSafe
 
 # Build all platform releases
-release-all: release-linux release-macos release-macos-arm release-windows
+release-all: release-linux release-macos-arm release-windows
 	@echo "All releases built in release/"
 
 release-linux:
@@ -35,15 +35,6 @@ release-linux:
 	cp -r assets release/linux/
 	cd release/linux && tar -czvf ../labelle-gui-linux-x86_64.tar.gz .
 	@echo "Created release/labelle-gui-linux-x86_64.tar.gz"
-
-release-macos:
-	@echo "Building for macOS x86_64..."
-	zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-macos -Dcpu=baseline
-	@mkdir -p release/macos-x86_64
-	cp zig-out/bin/labelle-gui release/macos-x86_64/
-	cp -r assets release/macos-x86_64/
-	cd release/macos-x86_64 && zip -r ../labelle-gui-macos-x86_64.zip .
-	@echo "Created release/labelle-gui-macos-x86_64.zip"
 
 release-macos-arm:
 	@echo "Building for macOS ARM64..."

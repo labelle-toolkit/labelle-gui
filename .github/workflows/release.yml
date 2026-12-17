@@ -65,66 +65,9 @@ jobs:
         with:
           files: labelle-gui/labelle-gui-linux-x86_64.tar.gz
 
-  build-macos:
-    runs-on: macos-latest
-    name: Build macOS
-
-    # build.zig.zon depends on `../labelle-engine`, which depends on
-    # `../labelle-core`: check all three out side by side, as ci.yml does,
-    # and run every step inside labelle-gui (#230).
-    defaults:
-      run:
-        working-directory: labelle-gui
-
-    steps:
-      - name: Checkout labelle-gui
-        uses: actions/checkout@v4
-        with:
-          path: labelle-gui
-
-      - name: Checkout labelle-engine sibling
-        uses: actions/checkout@v4
-        with:
-          repository: labelle-toolkit/labelle-engine
-          ref: main
-          path: labelle-engine
-
-      - name: Checkout labelle-core sibling
-        uses: actions/checkout@v4
-        with:
-          repository: labelle-toolkit/labelle-core
-          ref: main
-          path: labelle-core
-
-      - name: Setup Zig
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-
-      # macos-latest is arm64: cross-build for Intel, or the x86_64 zip
-      # would hold an arm64 binary (#230).
-      - name: Build
-        run: zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-macos
-
-      - name: Check architecture
-        run: |
-          archs=$(lipo -archs zig-out/bin/labelle-gui)
-          echo "labelle-gui: $archs"
-          test "$archs" = x86_64
-
-      - name: Package
-        run: |
-          mkdir -p release
-          cp zig-out/bin/labelle-gui release/
-          cp -r assets release/
-          cd release && zip -r ../labelle-gui-macos-x86_64.zip .
-
-      - name: Upload to Release
-        if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v1
-        with:
-          files: labelle-gui/labelle-gui-macos-x86_64.zip
-
+  # No Intel macOS asset: the x86_64 zip never held an Intel binary (#230),
+  # and cross-building for x86_64 from the arm64 runner loses the SDK's
+  # framework paths (imgui's GLFW needs OpenGL/gl.h).
   build-macos-arm:
     runs-on: macos-latest
     name: Build macOS (ARM)
