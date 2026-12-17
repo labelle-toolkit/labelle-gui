@@ -463,6 +463,7 @@ pub const PreviewSession = struct {
     /// (the default) leaves scene selection to `project.labelle`'s
     /// `initial_scene` field.
     pub fn start(self: *Self, proj: *const project.Project, scene: ?[]const u8) PreviewError!void {
+        if (comptime !preview_supported) return error.UnsupportedOs;
         const dir_path = proj.dir orelse return error.NoProjectPath;
 
         try self.bindListener();
