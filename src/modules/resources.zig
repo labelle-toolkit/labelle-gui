@@ -223,7 +223,7 @@ fn saveAndPersist(app: *App, proj: *project.Project) void {
     };
     app.project_manager.saveProject(dir) catch |err| {
         std.log.err("Resources: save failed: {s}", .{@errorName(err)});
-        app.setStatus("Error saving project!");
+        app.setStatus(project.saveErrorText(err));
         return;
     };
     app.setStatus("Resources saved!");

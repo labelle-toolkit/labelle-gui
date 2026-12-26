@@ -43,8 +43,8 @@ pub const CompilerState = enum {
 /// bare assembler from here fails on any machine that hasn't already run
 /// the launcher to prime the cache, which is unworkable as a default flow.
 ///
-/// Versions are pinned in `project.labelle` (set by `ProjectConfig`'s
-/// defaults). The launcher reads them via `assembler_version`,
+/// Versions are pinned in `project.labelle` (a new project gets
+/// them from `project.new_project_config`). The launcher reads them via `assembler_version`,
 /// `core_version`, `engine_version`, `gfx_version` and fetches matching
 /// artifacts on demand.
 pub const Compiler = struct {

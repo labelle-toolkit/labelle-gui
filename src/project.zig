@@ -35,22 +35,55 @@ pub const ProjectFolders = struct {
     };
 };
 
-/// Mirrors a subset of `labelle-assembler`'s `config.Backend` enum.
-/// Order/spelling must match so the ZON `.backend = .bgfx` literal parses
-/// identically in both binaries.
-pub const Backend = enum { sdl, bgfx, wgpu, null };
+/// The fields of `labelle-assembler`'s `config.PluginDep` that the editor
+/// edits. Any other field of the package stays as written (see
+/// `renderBackendPackage`).
+pub const BackendPackage = struct {
+    name: []const u8 = "",
+    repo: []const u8 = "",
+    version: []const u8 = "",
+};
 
-/// The backend of a new project, and the one a project that names a
-/// removed backend opens on.
-pub const default_backend: Backend = .bgfx;
+/// The backend of a new project.
+pub const default_backend_package: BackendPackage = .{
+    .name = "bgfx",
+    .repo = "github.com/labelle-toolkit/labelle-bgfx",
+    .version = "0.62.0",
+};
+
+/// A new project: the tested-coherent set from `labelle-cli/versions.zon`
+/// and the assembler that goes with it. All pinned, so the project builds the
+/// same whatever versions the installed CLI defaults to.
+const new_project_config: ProjectConfig = .{
+    .name = "",
+    .backend_package = default_backend_package,
+    .core_version = "4.0.0",
+    .engine_version = "8.0.0",
+    .gfx_version = "4.0.0",
+    .assembler_version = "0.155.0",
+};
+
+/// Fields of a new project that the gui does not model, so they go in
+/// `Project.extras`: the Y axis, which the assembler requires and the
+/// viewports draw upwards, and the backend `labelle test` builds the
+/// project's tests on.
+const new_project_extras = [_][]const u8{
+    ".y_axis = .up",
+    ".tests_backend_package = .{ .name = \"null\", .repo = \"github.com/labelle-toolkit/labelle-null\", .version = \"0.6.0\" }",
+};
 
 /// Backends the toolkit removed (labelle-assembler#913). A `project.labelle`
-/// that still says `.backend = .<one of these>` is not a `Backend` any
-/// more, so a plain parse fails. `loadProject` opens it on
-/// `default_backend` instead, drops a top-level `.backend_package` named
-/// after a removed backend, marks the project dirty and sets
-/// `Project.load_notice`.
+/// that names one in `.backend`, or pins its package in `.backend_package`,
+/// cannot build any more. `loadProject` replaces it with
+/// `.backend = .bgfx`, the old default, marks the project dirty and sets
+/// `Project.load_notice`. From there `labelle upgrade` names the package, at
+/// the version that fits the project's assembler.
 pub const removed_backends = [_][]const u8{ "raylib", "sokol" };
+const legacy_default_tag = "bgfx";
+
+/// Added to the notice of a project with no `.backend_package`.
+/// labelle-assembler 0.155.0 removed the `.backend` key (labelle-gui#234).
+const upgrade_hint = "Close it, run `labelle upgrade all` in the project's folder and open it again.";
 
 /// Mirrors `labelle-assembler`'s `config.EcsChoice`.
 pub const EcsChoice = enum { mock, zig_ecs, zflecs, mr_ecs };
@@ -68,12 +101,9 @@ pub const ResourceDef = struct {
 /// `ProjectConfig` that gui edits today; the assembler fills in defaults
 /// for fields we omit (layers, resources, plugins, etc.).
 ///
-/// The version pins MUST be emitted: without `assembler_version`, the
-/// `labelle` launcher falls back to its own version when fetching the
-/// assembler binary (see `labelle-cli/src/cli/cache.zig:29`), which fails
-/// on any machine where CLI and assembler aren't lockstep. The defaults
-/// below are the tested-coherent set from `labelle-cli/versions.zon` plus
-/// the assembler pin from its `build.zig.zon`.
+/// A new project pins every version (see `new_project_config`). A version an
+/// existing file does not pin is left to the CLI's defaults, and stays out of
+/// the file on save.
 pub const ProjectConfig = struct {
     name: []const u8,
     description: []const u8 = "",
@@ -81,13 +111,16 @@ pub const ProjectConfig = struct {
     width: u32 = 800,
     height: u32 = 600,
     target_fps: u32 = 60,
-    backend: Backend = default_backend,
+    /// null when the file has none: it still has the removed `.backend` key,
+    /// which is kept as written in `Project.extras`, or no backend at all.
+    backend_package: ?BackendPackage = null,
     ecs: EcsChoice = .zig_ecs,
     initial_scene: []const u8 = "main",
-    core_version: []const u8 = "1.12.0",
-    engine_version: []const u8 = "1.37.3",
-    gfx_version: []const u8 = "1.10.0",
-    assembler_version: []const u8 = "0.20.0",
+    /// Empty when the file does not pin it.
+    core_version: []const u8 = "",
+    engine_version: []const u8 = "",
+    gfx_version: []const u8 = "",
+    assembler_version: []const u8 = "",
     /// Sprite atlas resources — name + JSON manifest + texture file. The
     /// engine consumes these via the generated `main.zig` (see assembler
     /// codegen). Defaults to empty; the editor adds entries.
@@ -110,6 +143,10 @@ pub const Project = struct {
     /// text, starting at `.name` and ending right before the trailing
     /// comma. Empty for projects authored by the gui.
     extras: []const []const u8,
+    /// The value of `.backend_package` as written in the file, so that saving
+    /// keeps the fields and comments `BackendPackage` does not model. null
+    /// for a project authored by the gui.
+    backend_package_source: ?[]const u8 = null,
     is_dirty: bool,
     /// Cached result of `scenesAvailable`. Built lazily on first call;
     /// owned by the project's arena and invalidated implicitly when the
@@ -142,11 +179,12 @@ pub const Project = struct {
             .allocator = allocator,
             .arena = arena,
             .dir = null,
-            .config = .{ .name = name_copy },
-            .extras = &.{},
+            .config = new_project_config,
+            .extras = &new_project_extras,
             .is_dirty = true,
             .scenes_cache = null,
         };
+        project.config.name = name_copy;
         return project;
     }
 
@@ -293,7 +331,7 @@ pub const ProjectManager = struct {
         const file_path = try std.fs.path.join(self.allocator, &.{ dir_path, PROJECT_FILENAME });
         defer self.allocator.free(file_path);
 
-        const content = try renderProjectLabelle(self.allocator, proj.config, proj.extras);
+        const content = try renderProjectLabelle(self.allocator, proj.config, proj.backend_package_source, proj.extras);
         defer self.allocator.free(content);
 
         try std.Io.Dir.cwd().writeFile(io, .{
@@ -337,24 +375,29 @@ pub const ProjectManager = struct {
         const arena_alloc = arena.allocator();
         var source = try arena_alloc.dupeSentinel(u8, raw, 0);
 
-        // A backend the toolkit removed would fail the parse below with a
-        // bare `error.ParseZon`. Open the project on the default backend
-        // instead and tell the user (labelle-gui#222). Its `.backend_package`
-        // (unmodeled, so it would be saved back from `extras`) still points
+        // Replace a backend the toolkit removed with the old default, and
+        // tell the user (labelle-gui#222). Its `.backend_package` still points
         // at the removed backend's package: drop it too.
         var removed_name: ?[]const u8 = null;
         if (findRemovedBackend(source)) |removed| {
             source = try std.mem.concatWithSentinel(arena_alloc, u8, &.{
                 source[0..removed.start],
-                "." ++ @tagName(default_backend),
+                "." ++ legacy_default_tag,
                 source[removed.end..],
             }, 0);
             removed_name = removed.name;
         }
+        // Whether the file now says the old default, not another backend that
+        // was beside the removed package.
+        var now_default = removed_name != null;
         var dropped_package: ?[]const u8 = null;
         if (try findRemovedBackendPackage(arena_alloc, source)) |package| {
+            // Without a `.backend` the project would name no backend.
+            const no_key = findTopLevelField(source, "backend") == null;
+            now_default = now_default or no_key;
             source = try std.mem.concatWithSentinel(arena_alloc, u8, &.{
                 source[0..package.start],
+                if (no_key) ".backend = ." ++ legacy_default_tag ++ "," else "",
                 source[package.end..],
             }, 0);
             dropped_package = package.name;
@@ -382,22 +425,32 @@ pub const ProjectManager = struct {
             return err;
         };
 
-        const load_notice: ?[]const u8 = if (removed_name) |name| blk: {
-            const notice = if (dropped_package) |package|
-                try std.fmt.allocPrint(
-                    arena_alloc,
-                    "The {s} backend was removed. This project now uses {s}, and its {s} backend_package was dropped; save it to update project.labelle.",
-                    .{ name, @tagName(parsed.backend), package },
-                )
-            else
-                try std.fmt.allocPrint(
-                    arena_alloc,
-                    "The {s} backend was removed. This project now uses {s}; save it to update project.labelle.",
-                    .{ name, @tagName(parsed.backend) },
-                );
-            std.log.warn("{s}: {s}", .{ file_path, notice });
-            break :blk notice;
-        } else null;
+        const load_notice: ?[]const u8 = if (removed_name) |name|
+            try std.fmt.allocPrint(
+                arena_alloc,
+                "The {s} backend was removed.{s}{s} Save this project. " ++ upgrade_hint,
+                .{
+                    name,
+                    if (dropped_package != null) " Its backend_package was dropped." else "",
+                    if (now_default and parsed.backend_package == null) " This project now uses " ++ legacy_default_tag ++ "." else "",
+                },
+            )
+        else if (findTopLevelField(source, "backend") != null)
+            "This project has the `.backend` key, which was replaced by `.backend_package`. " ++ upgrade_hint
+        else if (parsed.backend_package == null)
+            "This project names no backend. " ++ upgrade_hint
+        else
+            null;
+        if (load_notice) |notice| std.log.warn("{s}: {s}", .{ file_path, notice });
+
+        const backend_package_source: ?[]const u8 = if (findTopLevelField(source, "backend_package")) |field|
+            source[field.value_start..field.value_end]
+        else if (parsed.backend_package != null)
+            // Spelled `.@"backend_package"`: the scanner cannot read this file,
+            // so saving it would lose fields.
+            ""
+        else
+            null;
 
         // Capture text for any top-level field our ProjectConfig doesn't
         // model, so we can re-emit them on save without dropping data.
@@ -412,8 +465,9 @@ pub const ProjectManager = struct {
             .dir = try arena_alloc.dupe(u8, dir_path),
             .config = parsed,
             .extras = extras,
+            .backend_package_source = backend_package_source,
             // A replaced backend is an unsaved change.
-            .is_dirty = load_notice != null,
+            .is_dirty = removed_name != null,
             .scenes_cache = null,
             .load_notice = load_notice,
         };
@@ -450,7 +504,7 @@ pub const ProjectManager = struct {
 const managed_field_names = [_][]const u8{
     "name",              "description",    "title",
     "width",             "height",         "target_fps",
-    "backend",           "ecs",            "initial_scene",
+    "backend_package",   "ecs",            "initial_scene",
     "core_version",      "engine_version", "gfx_version",
     "assembler_version", "resources",
 };
@@ -469,11 +523,11 @@ fn isManaged(name: []const u8) bool {
 /// closing `}` for a final field).
 ///
 /// Scope: handles the ZON dialect actually used in `project.labelle` —
-/// `// ... \n` comments, `"..."` strings with `\"` escapes, and brace /
-/// bracket / paren nesting in values. Multi-line strings (`\\...`) and
+/// `// ... \n` comments, `"..."` strings with `\"` escapes, multi-line
+/// strings (`\\...`), and brace / bracket / paren nesting in values.
 /// `'...'` character literals are not handled because the assembler's
-/// project schema doesn't use them; if either appears in a future
-/// schema, this scanner will need to grow.
+/// project schema doesn't use them; if one appears in a future schema,
+/// this scanner will need to grow.
 fn extractUnmodeledFields(arena: std.mem.Allocator, raw: []const u8) ![]const []const u8 {
     var i: usize = 0;
     zon_scan.skipWsAndComments(raw, &i);
@@ -690,12 +744,106 @@ fn skipWhitespace(raw: []const u8, i: *usize) void {
     }
 }
 
+/// The value of `.backend_package` to write. With `source`, the text it was
+/// loaded from, only the strings that changed are replaced, so other fields
+/// (`.subdir`), comments and layout stay. A spelling the scanner does not
+/// handle (`.@"name"`) can make that edit go wrong, so
+/// the text is read back; when it does not say `package`, nothing is saved:
+/// writing it from scratch would lose those other fields.
+fn renderBackendPackage(arena: std.mem.Allocator, package: BackendPackage, source: ?[]const u8) ![]const u8 {
+    const text = source orelse return std.fmt.allocPrint(arena, ".{{ .name = \"{f}\", .repo = \"{f}\", .version = \"{f}\" }}", .{
+        std.zig.fmtString(package.name), std.zig.fmtString(package.repo), std.zig.fmtString(package.version),
+    });
+    const loaded = try parsePackage(arena, text) orelse return error.BackendPackageNotEditable;
+    if (samePackage(loaded, package)) return text;
+    var edited: []const u8 = trimValue(text);
+    const rest = text[edited.len..];
+    inline for (.{ "name", "repo", "version" }) |field| {
+        if (!std.mem.eql(u8, @field(loaded, field), @field(package, field)))
+            edited = try replaceStringField(arena, edited, field, @field(package, field)) orelse return error.BackendPackageNotEditable;
+    }
+    const whole = try std.mem.concat(arena, u8, &.{ edited, rest });
+    const reread = try parsePackage(arena, whole) orelse return error.BackendPackageNotEditable;
+    return if (samePackage(reread, package)) whole else error.BackendPackageNotEditable;
+}
+
+/// What to tell the user when `saveProject` fails.
+pub fn saveErrorText(err: anyerror) []const u8 {
+    return switch (err) {
+        error.BackendPackageNotEditable => "Not saved: edit .backend_package in project.labelle by hand, it is written in a way the editor cannot change",
+        else => "Error saving project!",
+    };
+}
+
+fn samePackage(a: BackendPackage, b: BackendPackage) bool {
+    return std.mem.eql(u8, a.name, b.name) and std.mem.eql(u8, a.repo, b.repo) and std.mem.eql(u8, a.version, b.version);
+}
+
+fn parsePackage(arena: std.mem.Allocator, text: []const u8) !?BackendPackage {
+    var diag: std.zon.parse.Diagnostics = undefined;
+    return std.zon.parse.fromSlice(BackendPackage, .{
+        .gpa = arena,
+        .arena = arena,
+        .source = try arena.dupeSentinel(u8, text, 0),
+        .diagnostics = &diag,
+        .ignore_unknown_fields = true,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+}
+
+/// The struct literal `text` with its string field `field` set to `value`,
+/// adding the field when it is not there. null when the field's value is not
+/// a plain `"..."`.
+fn replaceStringField(arena: std.mem.Allocator, text: []const u8, field: []const u8, value: []const u8) !?[]const u8 {
+    if (findTopLevelField(text, field)) |span| {
+        const old = trimValue(text[span.value_start..span.value_end]);
+        if (old.len < 2 or old[0] != '"' or old[old.len - 1] != '"') return null;
+        return try std.fmt.allocPrint(arena, "{s}\"{f}\"{s}", .{
+            text[0..span.value_start], std.zig.fmtString(value), text[span.value_start + old.len ..],
+        });
+    }
+    if (value.len == 0) return text;
+    const at = (std.mem.indexOfScalar(u8, text, '{') orelse return null) + 1;
+    return try std.fmt.allocPrint(arena, "{s} .{s} = \"{f}\",{s}", .{ text[0..at], field, std.zig.fmtString(value), text[at..] });
+}
+
+/// The value without the whitespace and comments `FieldSpan` can leave at
+/// its end.
+fn trimValue(value: []const u8) []const u8 {
+    var i: usize = 0;
+    var end: usize = 0;
+    while (true) {
+        zon_scan.skipWsAndComments(value, &i);
+        if (i >= value.len) return value[0..end];
+        if (zon_scan.atMultilineString(value, i)) {
+            while (i < value.len and value[i] != '\n') i += 1;
+        } else if (value[i] == '"' or value[i] == '{') {
+            zon_scan.scanBracketOrString(value, &i);
+        } else i += 1;
+        end = i;
+    }
+}
+
+/// Write a field and its comma. A comment after the value goes after the
+/// comma: before it, the comma would be part of the comment.
+fn appendField(allocator: std.mem.Allocator, out: *std.ArrayList(u8), prefix: []const u8, text: []const u8) !void {
+    const value = trimValue(text);
+    const rest = std.mem.trim(u8, text[value.len..], " \t\r\n");
+    // A multi-line string runs to the end of its line, a comma included.
+    const last_line = value[if (std.mem.lastIndexOfScalar(u8, value, '\n')) |n| n + 1 else 0..];
+    const multiline = zon_scan.atMultilineString(std.mem.trimStart(u8, last_line, " \t"), 0);
+    try out.print(allocator, "    {s}{s}{s},{s}{s}\n", .{ prefix, value, if (multiline) "\n    " else "", if (rest.len > 0) " " else "", rest });
+}
+
 /// Format a `ProjectConfig` as ZON source matching `labelle-assembler`'s
 /// expected schema. Omits fields the assembler can default so the file
 /// stays minimal and hand-editable.
 fn renderProjectLabelle(
     allocator: std.mem.Allocator,
     cfg: ProjectConfig,
+    backend_package_source: ?[]const u8,
     extras: []const []const u8,
 ) ![]u8 {
     const title = if (cfg.title.len > 0) cfg.title else cfg.name;
@@ -709,13 +857,19 @@ fn renderProjectLabelle(
     try buf.print(allocator, "    .width = {d},\n", .{cfg.width});
     try buf.print(allocator, "    .height = {d},\n", .{cfg.height});
     try buf.print(allocator, "    .target_fps = {d},\n", .{cfg.target_fps});
-    try buf.print(allocator, "    .backend = .{s},\n", .{@tagName(cfg.backend)});
+    if (cfg.backend_package) |package| {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        try appendField(allocator, &buf, ".backend_package = ", try renderBackendPackage(arena.allocator(), package, backend_package_source));
+    }
     try buf.print(allocator, "    .ecs = .{s},\n", .{@tagName(cfg.ecs)});
     try buf.print(allocator, "    .initial_scene = \"{s}\",\n", .{cfg.initial_scene});
-    try buf.print(allocator, "    .core_version = \"{s}\",\n", .{cfg.core_version});
-    try buf.print(allocator, "    .engine_version = \"{s}\",\n", .{cfg.engine_version});
-    try buf.print(allocator, "    .gfx_version = \"{s}\",\n", .{cfg.gfx_version});
-    try buf.print(allocator, "    .assembler_version = \"{s}\",\n", .{cfg.assembler_version});
+    // A pin the file did not have stays out: writing one would move the
+    // project to a version nobody chose.
+    inline for (.{ "core_version", "engine_version", "gfx_version", "assembler_version" }) |pin| {
+        const version = @field(cfg, pin);
+        if (version.len > 0) try buf.print(allocator, "    .{s} = \"{s}\",\n", .{ pin, version });
+    }
 
     if (cfg.resources.len > 0) {
         try buf.appendSlice(allocator, "    .resources = .{\n");
@@ -736,9 +890,7 @@ fn renderProjectLabelle(
     // not their original indentation level — good enough; the file is
     // still ZON-parseable and human-editable.
     for (extras) |field_text| {
-        try buf.appendSlice(allocator, "    ");
-        try buf.appendSlice(allocator, field_text);
-        try buf.appendSlice(allocator, ",\n");
+        try appendField(allocator, &buf, "", field_text);
     }
 
     try buf.appendSlice(allocator, "}\n");

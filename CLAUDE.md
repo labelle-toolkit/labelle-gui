@@ -60,16 +60,16 @@ Known limitations of the pass-through:
 - **Comments above managed fields** are dropped. Comments above
   unmodeled fields ride along with that field's verbatim block — the
   scanner captures the comment block as part of the field's text.
-- **Multi-line strings (`\\...`)** and **`'...'` character literals**
-  aren't handled because the assembler's schema doesn't use them. If
-  either appears in a future schema, grow `scanValue` in `project.zig`.
+- **`'...'` character literals** aren't handled because the assembler's
+  schema doesn't use them. If one appears in a future schema, grow
+  `scanValue` in `zon_scan.zig`.
 - **Field order shifts** — managed fields are re-emitted first, then
   extras. Functionally equivalent but the file isn't byte-identical
   to its loaded form.
 
 ## Key invariants
 
-1. **`project.labelle` must pin all four versions** — `core_version`, `engine_version`, `gfx_version`, `assembler_version`. The launcher's resolver falls back to its own version for missing fields (`labelle-cli/src/cli/cache.zig:29`: `cfg.assembler_version orelse cfg.labelle_version`), which 404s when CLI and assembler aren't lockstep. Defaults in `ProjectConfig` track `labelle-cli/versions.zon` and the CLI's own assembler pin.
+1. **A new `project.labelle` pins all four versions** — `core_version`, `engine_version`, `gfx_version`, `assembler_version` — so it builds the same whatever the installed CLI defaults to. They come from `new_project_config` in `src/project.zig`, which tracks `labelle-cli/versions.zon` and the CLI's default assembler. Saving never adds a pin an existing file does not have.
 2. **Project = directory.** `Project.dir` holds the project directory; `<dir>/project.labelle` is the editable file. Open / Save dialogs use `nfd.openFolderDialog`, not file dialogs.
 3. **Don't reintroduce `build.zig` template generation.** The assembler owns that. If you find yourself writing build files from the gui, you're going the wrong direction.
 
