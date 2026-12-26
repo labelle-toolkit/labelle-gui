@@ -917,7 +917,7 @@ pub const App = struct {
                 self.tree_view.refresh();
             } else |err| {
                 std.log.err("Error syncing project files: {}", .{err});
-                self.setStatus("Error syncing project files!");
+                self.setStatus(project.saveErrorText(err));
             }
         }
         zgui.separator();
@@ -1025,7 +1025,7 @@ pub const App = struct {
         const proj = self.project_manager.current_project orelse return;
         self.compiler.syncProjectFiles(&self.project_manager) catch |err| {
             std.log.err("Error syncing project files: {}", .{err});
-            self.setStatus("Error syncing project files!");
+            self.setStatus(project.saveErrorText(err));
             return;
         };
         const spawn_result = switch (kind) {
@@ -1057,7 +1057,7 @@ pub const App = struct {
         const proj = self.project_manager.current_project orelse return;
         self.compiler.syncProjectFiles(&self.project_manager) catch |err| {
             std.log.err("Error syncing project files: {}", .{err});
-            self.setStatus("Error syncing project files!");
+            self.setStatus(project.saveErrorText(err));
             return;
         };
         // Reset the panel's live-tail buffer before the session

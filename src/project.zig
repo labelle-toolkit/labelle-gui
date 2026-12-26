@@ -445,6 +445,10 @@ pub const ProjectManager = struct {
 
         const backend_package_source: ?[]const u8 = if (findTopLevelField(source, "backend_package")) |field|
             source[field.value_start..field.value_end]
+        else if (parsed.backend_package != null)
+            // Spelled `.@"backend_package"`: the scanner cannot read this file,
+            // so saving it would lose fields.
+            ""
         else
             null;
 

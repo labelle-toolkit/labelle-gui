@@ -3142,6 +3142,10 @@ pub const ProjectFileTests = struct {
         }
     }
 
+    test "a file with a quoted .backend_package key is not saved over (#235 review)" {
+        try std.testing.expectError(error.BackendPackageNotEditable, loadAndSave(".{ .name = \"x\", .@\"backend_package\" = .{ .name = \"b\", .repo = \"r\", .subdir = \"s\" }, .states = .{\"a\"} }", null));
+    }
+
     test "a multi-line string in a field the gui does not model is kept (#235 review)" {
         const note = ".note =\n        \\\\see https://example.com // not a comment\n        \\\\\"{\n";
         const got = try loadAndSave(".{ .name = \"x\", .backend_package = .{ .name = \"b\", .repo = \"local:../b\" }, " ++ note ++ ", .states = .{ \"main\" } }", null);
