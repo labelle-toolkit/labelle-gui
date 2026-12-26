@@ -139,10 +139,11 @@ When zgui is built with `with_te = true`:
 
 ## Toolchain & dep pinning notes
 
-This project targets **Zig 0.16.0** (`build.zig.zon` `minimum_zig_version`, mirrored by `.github/workflows/ci.yml`). Almost every other repo in the toolkit is on 0.16.0 too; `flying-platform-labelle` is the lone holdout still on 0.15.2 — when building the example project locally, switch toolchains.
+This project targets **Zig 0.17.1** (`build.zig.zon` `minimum_zig_version`, mirrored by `.github/workflows/ci.yml`), like the rest of the toolkit.
 
-`build.zig.zon` pins the three zig-gamedev deps (`zgui`, `zglfw`, `zopengl`) to specific commits compatible with 0.16. If you bump these:
+`build.zig.zon` pins the three zig-gamedev deps (`zgui`, `zglfw`, `zopengl`) to specific commits compatible with 0.17.1. If you bump these:
 
 - `zglfw` 5-arg `createWindow` signature is what `main.zig:67` expects.
+- `zgui` comes from the fork `labelle-toolkit/zgui`, tag `labelle-gui-a8f471a`: the head of zig-gamedev/zgui#124, not merged upstream yet. The tag keeps the commit fetchable. When #124 merges, pin an upstream `main` commit again (#229).
 - `zgui` must keep `with_te = true` available — `gui_tests.zig` depends on the ImGui Test Engine binding.
-- Verify against the current Zig version (`zig version`) before merging — upstream main moves fast and may break against 0.16 once 0.17 lands.
+- Verify against the current Zig version (`zig version`) before merging — upstream main moves fast.

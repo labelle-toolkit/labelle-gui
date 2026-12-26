@@ -5,7 +5,7 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zgui = .{
-            .url = "git+https://github.com/zig-gamedev/zgui?ref=refs/pull/124/head#a8f471ad32ef60954093aae1bda630e53d383848",
+            .url = "git+https://github.com/labelle-toolkit/zgui?ref=labelle-gui-a8f471a#a8f471ad32ef60954093aae1bda630e53d383848",
             .hash = "zgui-0.6.0-dev--L6sZG9TbgAnml7KyqQzswEHCwEXawNOOEFn6Cj61kCJ",
         },
         .zglfw = .{
