@@ -79,10 +79,10 @@ fn render(app: *App) void {
     syncIfNeeded(&app.project_settings, app.project_manager.generation, proj);
     const s = &app.project_settings;
 
-    _ = zgui.inputText("Name", .{ .buf = &s.name });
-    _ = zgui.inputText("Description", .{ .buf = &s.description });
-    _ = zgui.inputText("Title", .{ .buf = &s.title });
-    _ = zgui.inputText("Initial scene", .{ .buf = &s.initial_scene });
+    textInput("Name", &s.name, proj.config.name);
+    textInput("Description", &s.description, proj.config.description);
+    textInput("Title", &s.title, proj.config.title);
+    textInput("Initial scene", &s.initial_scene, proj.config.initial_scene);
 
     zgui.separator();
     _ = zgui.inputInt("Width", .{ .v = &s.width });
@@ -90,20 +90,20 @@ fn render(app: *App) void {
     _ = zgui.inputInt("Target FPS", .{ .v = &s.target_fps });
 
     zgui.separator();
-    if (proj.config.backend_package != null) {
-        _ = zgui.inputText("Backend", .{ .buf = &s.backend_name });
-        _ = zgui.inputText("Backend repo", .{ .buf = &s.backend_repo });
-        _ = zgui.inputText("Backend version", .{ .buf = &s.backend_version });
+    if (proj.config.backend_package) |package| {
+        textInput("Backend", &s.backend_name, package.name);
+        textInput("Backend repo", &s.backend_repo, package.repo);
+        textInput("Backend version", &s.backend_version, package.version);
     } else {
         zgui.textDisabled("Backend: run `labelle upgrade all` in the project's folder", .{});
     }
     _ = zgui.comboFromEnum("ECS", &s.ecs);
 
     zgui.separator();
-    _ = zgui.inputText("core_version", .{ .buf = &s.core_version });
-    _ = zgui.inputText("engine_version", .{ .buf = &s.engine_version });
-    _ = zgui.inputText("gfx_version", .{ .buf = &s.gfx_version });
-    _ = zgui.inputText("assembler_version", .{ .buf = &s.assembler_version });
+    textInput("core_version", &s.core_version, proj.config.core_version);
+    textInput("engine_version", &s.engine_version, proj.config.engine_version);
+    textInput("gfx_version", &s.gfx_version, proj.config.gfx_version);
+    textInput("assembler_version", &s.assembler_version, proj.config.assembler_version);
 
     zgui.separator();
     if (zgui.button("Save", .{ .w = 120 })) saveAndPersist(app, proj);
@@ -111,6 +111,12 @@ fn render(app: *App) void {
     if (zgui.button("Revert", .{ .w = 120 })) {
         s.last_generation = null; // force resync next frame
     }
+}
+
+/// A text input. A value too long for its buffer is shown cut and cannot be
+/// edited here: saving the cut text would lose the rest.
+fn textInput(label: [:0]const u8, input: [:0]u8, value: []const u8) void {
+    _ = zgui.inputText(label, .{ .buf = input, .flags = .{ .read_only = value.len > input.len } });
 }
 
 fn syncIfNeeded(s: *ProjectSettings, gen: u64, proj: *project.Project) void {
@@ -153,7 +159,7 @@ fn saveAndPersist(app: *App, proj: *project.Project) void {
     };
     app.project_manager.saveProject(dir) catch |err| {
         std.log.err("Project Settings: save failed: {s}", .{@errorName(err)});
-        app.setStatus("Error saving project!");
+        app.setStatus(project.saveErrorText(err));
         return;
     };
     app.setStatus("Project settings saved!");

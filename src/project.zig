@@ -101,12 +101,9 @@ pub const ResourceDef = struct {
 /// `ProjectConfig` that gui edits today; the assembler fills in defaults
 /// for fields we omit (layers, resources, plugins, etc.).
 ///
-/// The version pins MUST be emitted: without `assembler_version`, the
-/// `labelle` launcher falls back to its own version when fetching the
-/// assembler binary (see `labelle-cli/src/cli/cache.zig:29`), which fails
-/// on any machine where CLI and assembler aren't lockstep. The defaults
-/// below are the tested-coherent set from `labelle-cli/versions.zon` plus
-/// the assembler pin from its `build.zig.zon`.
+/// A new project pins every version (see `new_project_config`). A version an
+/// existing file does not pin is left to the CLI's defaults, and stays out of
+/// the file on save.
 pub const ProjectConfig = struct {
     name: []const u8,
     description: []const u8 = "",
@@ -435,7 +432,7 @@ pub const ProjectManager = struct {
                 .{
                     name,
                     if (dropped_package != null) " Its backend_package was dropped." else "",
-                    if (now_default) " This project now uses " ++ legacy_default_tag ++ "." else "",
+                    if (now_default and parsed.backend_package == null) " This project now uses " ++ legacy_default_tag ++ "." else "",
                 },
             )
         else if (findTopLevelField(source, "backend") != null)
@@ -522,11 +519,11 @@ fn isManaged(name: []const u8) bool {
 /// closing `}` for a final field).
 ///
 /// Scope: handles the ZON dialect actually used in `project.labelle` —
-/// `// ... \n` comments, `"..."` strings with `\"` escapes, and brace /
-/// bracket / paren nesting in values. Multi-line strings (`\\...`) and
+/// `// ... \n` comments, `"..."` strings with `\"` escapes, multi-line
+/// strings (`\\...`), and brace / bracket / paren nesting in values.
 /// `'...'` character literals are not handled because the assembler's
-/// project schema doesn't use them; if either appears in a future
-/// schema, this scanner will need to grow.
+/// project schema doesn't use them; if one appears in a future schema,
+/// this scanner will need to grow.
 fn extractUnmodeledFields(arena: std.mem.Allocator, raw: []const u8) ![]const []const u8 {
     var i: usize = 0;
     zon_scan.skipWsAndComments(raw, &i);
@@ -746,30 +743,41 @@ fn skipWhitespace(raw: []const u8, i: *usize) void {
 /// The value of `.backend_package` to write. With `source`, the text it was
 /// loaded from, only the strings that changed are replaced, so other fields
 /// (`.subdir`), comments and layout stay. A spelling the scanner does not
-/// handle (`.@"name"`, a multi-line string) can make that edit go wrong, so
-/// the text is read back; when it does not say `package`, a plain literal is
-/// written instead.
+/// handle (`.@"name"`) can make that edit go wrong, so
+/// the text is read back; when it does not say `package`, nothing is saved:
+/// writing it from scratch would lose those other fields.
 fn renderBackendPackage(arena: std.mem.Allocator, package: BackendPackage, source: ?[]const u8) ![]const u8 {
-    if (source) |text| {
-        if (try saysPackage(arena, text, package)) return text;
-        var edited: ?[]const u8 = trimValue(text);
-        inline for (.{ "name", "repo", "version" }) |field| {
-            if (edited) |t| edited = try replaceStringField(arena, t, field, @field(package, field));
-        }
-        if (edited) |t| {
-            const whole = try std.mem.concat(arena, u8, &.{ t, text[trimValue(text).len..] });
-            if (try saysPackage(arena, whole, package)) return whole;
-        }
-    }
-    return std.fmt.allocPrint(arena, ".{{ .name = \"{f}\", .repo = \"{f}\", .version = \"{f}\" }}", .{
+    const text = source orelse return std.fmt.allocPrint(arena, ".{{ .name = \"{f}\", .repo = \"{f}\", .version = \"{f}\" }}", .{
         std.zig.fmtString(package.name), std.zig.fmtString(package.repo), std.zig.fmtString(package.version),
     });
+    const loaded = try parsePackage(arena, text) orelse return error.BackendPackageNotEditable;
+    if (samePackage(loaded, package)) return text;
+    var edited: []const u8 = trimValue(text);
+    const rest = text[edited.len..];
+    inline for (.{ "name", "repo", "version" }) |field| {
+        if (!std.mem.eql(u8, @field(loaded, field), @field(package, field)))
+            edited = try replaceStringField(arena, edited, field, @field(package, field)) orelse return error.BackendPackageNotEditable;
+    }
+    const whole = try std.mem.concat(arena, u8, &.{ edited, rest });
+    const reread = try parsePackage(arena, whole) orelse return error.BackendPackageNotEditable;
+    return if (samePackage(reread, package)) whole else error.BackendPackageNotEditable;
 }
 
-/// Whether `text` parses to exactly `package`.
-fn saysPackage(arena: std.mem.Allocator, text: []const u8, package: BackendPackage) !bool {
+/// What to tell the user when `saveProject` fails.
+pub fn saveErrorText(err: anyerror) []const u8 {
+    return switch (err) {
+        error.BackendPackageNotEditable => "Not saved: edit .backend_package in project.labelle by hand, it is written in a way the editor cannot change",
+        else => "Error saving project!",
+    };
+}
+
+fn samePackage(a: BackendPackage, b: BackendPackage) bool {
+    return std.mem.eql(u8, a.name, b.name) and std.mem.eql(u8, a.repo, b.repo) and std.mem.eql(u8, a.version, b.version);
+}
+
+fn parsePackage(arena: std.mem.Allocator, text: []const u8) !?BackendPackage {
     var diag: std.zon.parse.Diagnostics = undefined;
-    const parsed = std.zon.parse.fromSlice(BackendPackage, .{
+    return std.zon.parse.fromSlice(BackendPackage, .{
         .gpa = arena,
         .arena = arena,
         .source = try arena.dupeSentinel(u8, text, 0),
@@ -777,11 +785,8 @@ fn saysPackage(arena: std.mem.Allocator, text: []const u8, package: BackendPacka
         .ignore_unknown_fields = true,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return false,
+        else => return null,
     };
-    return std.mem.eql(u8, parsed.name, package.name) and
-        std.mem.eql(u8, parsed.repo, package.repo) and
-        std.mem.eql(u8, parsed.version, package.version);
 }
 
 /// The struct literal `text` with its string field `field` set to `value`,
@@ -808,7 +813,9 @@ fn trimValue(value: []const u8) []const u8 {
     while (true) {
         zon_scan.skipWsAndComments(value, &i);
         if (i >= value.len) return value[0..end];
-        if (value[i] == '"' or value[i] == '{') {
+        if (zon_scan.atMultilineString(value, i)) {
+            while (i < value.len and value[i] != '\n') i += 1;
+        } else if (value[i] == '"' or value[i] == '{') {
             zon_scan.scanBracketOrString(value, &i);
         } else i += 1;
         end = i;
@@ -820,7 +827,10 @@ fn trimValue(value: []const u8) []const u8 {
 fn appendField(allocator: std.mem.Allocator, out: *std.ArrayList(u8), prefix: []const u8, text: []const u8) !void {
     const value = trimValue(text);
     const rest = std.mem.trim(u8, text[value.len..], " \t\r\n");
-    try out.print(allocator, "    {s}{s},{s}{s}\n", .{ prefix, value, if (rest.len > 0) " " else "", rest });
+    // A multi-line string runs to the end of its line, a comma included.
+    const last_line = value[if (std.mem.lastIndexOfScalar(u8, value, '\n')) |n| n + 1 else 0..];
+    const multiline = zon_scan.atMultilineString(std.mem.trimStart(u8, last_line, " \t"), 0);
+    try out.print(allocator, "    {s}{s}{s},{s}{s}\n", .{ prefix, value, if (multiline) "\n    " else "", if (rest.len > 0) " " else "", rest });
 }
 
 /// Format a `ProjectConfig` as ZON source matching `labelle-assembler`'s

@@ -956,7 +956,7 @@ pub const App = struct {
         };
         self.project_manager.saveProject(folder) catch |err| {
             std.log.err("Error saving project: {}", .{err});
-            self.setStatus("Error saving project!");
+            self.setStatus(project.saveErrorText(err));
             return;
         };
         self.setStatus("New project created!");
@@ -994,7 +994,7 @@ pub const App = struct {
         if (proj.dir) |dir| {
             self.project_manager.saveProject(dir) catch |err| {
                 std.log.err("Save error: {}", .{err});
-                self.setStatus("Error saving project!");
+                self.setStatus(project.saveErrorText(err));
                 return;
             };
             self.setStatus("Project saved!");
@@ -1014,7 +1014,7 @@ pub const App = struct {
 
         self.project_manager.saveProject(folder) catch |err| {
             std.log.err("Save error: {}", .{err});
-            self.setStatus("Error saving project!");
+            self.setStatus(project.saveErrorText(err));
             return;
         };
         self.setStatus("Project saved!");

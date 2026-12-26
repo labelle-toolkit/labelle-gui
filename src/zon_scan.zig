@@ -10,10 +10,10 @@
 //! Dialect handled:
 //! - whitespace + line comments (`// ... \n`)
 //! - `"..."` strings with `\"` and other one-char backslash escapes
+//! - multi-line strings (`\\...` lines)
 //! - matched `{}` / `[]` / `()` nesting
 //!
 //! Not handled (no current schema needs them — extend if that changes):
-//! - multi-line strings (`\\...`)
 //! - `'...'` character literals
 
 const std = @import("std");
@@ -28,6 +28,11 @@ pub fn skipWsAndComments(raw: []const u8, i: *usize) void {
             while (i.* < raw.len and raw[i.*] != '\n') i.* += 1;
         } else break;
     }
+}
+
+/// Whether `i` is at a line of a multi-line string. Only outside a `"..."`.
+pub fn atMultilineString(raw: []const u8, i: usize) bool {
+    return std.mem.startsWith(u8, raw[i..], "\\\\");
 }
 
 /// Advance `i`, which is at a `"` or an opening bracket, past the matching
@@ -74,7 +79,7 @@ pub fn scanValue(raw: []const u8, i: *usize) void {
                     i.* += 1;
                 }
             }
-        } else if (c == '/' and i.* + 1 < raw.len and raw[i.* + 1] == '/') {
+        } else if (atMultilineString(raw, i.*) or (c == '/' and i.* + 1 < raw.len and raw[i.* + 1] == '/')) {
             while (i.* < raw.len and raw[i.*] != '\n') i.* += 1;
         } else if (c == '{' or c == '[' or c == '(') {
             depth += 1;

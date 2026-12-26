@@ -3109,28 +3109,48 @@ pub const ProjectFileTests = struct {
         try expect.toBeTrue(std.mem.indexOf(u8, got.content, want) != null);
     }
 
-    test "an unusual spelling of the package survives a save, edited or not (#235 review)" {
+    test "an unusual spelling of the package is kept, or refused when it cannot be edited (#235 review)" {
         const edit = struct {
             fn edit(proj: *project.Project) void {
                 proj.config.backend_package.?.version = "2.0.0";
             }
         }.edit;
-        for ([_][]const u8{
-            ".{ .@\"name\" = \"bgfx\", .repo = \"github.com/a/b\", .version = \"1.0.0\" }",
-            ".{ .name = \"bgfx\", .repo =\n\\\\https://github.com/a/b\n, .version = \"1.0.0\" }",
-            ".{ .name = \"bgfx\", .repo = .{ 'g' }, .version = .{} }",
-        }) |package| {
-            const source = try std.fmt.allocPrint(std.testing.allocator, ".{{ .name = \"x\", .backend_package = {s}, .ecs = .zig_ecs }}", .{package});
+        for ([_]struct { package: []const u8, editable: bool }{
+            .{ .package = ".{ .@\"name\" = \"bgfx\", .repo = \"github.com/a/b\", .version = \"1.0.0\", .subdir = \"s\" }", .editable = false },
+            .{ .package = ".{ .name = \"bgfx\", .version = \"1.0.0\", .subdir = \"s\", .repo =\n\\\\https://github.com/a/b\n}", .editable = true },
+            .{ .package = ".{ .name = \"bgfx\", .repo = .{ 'g' }, .version = .{} }", .editable = false },
+        }) |case| {
+            const source = try std.fmt.allocPrint(std.testing.allocator, ".{{ .name = \"x\", .backend_package = {s}, .ecs = .zig_ecs }}", .{case.package});
             defer std.testing.allocator.free(source);
-            for ([_]?*const fn (*project.Project) void{ null, &edit }) |e| {
-                const got = try loadAndSave(source, e);
+            const kept = try loadAndSave(source, null);
+            defer std.testing.allocator.free(kept.content);
+            try expect.toBeTrue(std.mem.indexOf(u8, kept.content, case.package) != null);
+            const again = try loadAndSave(kept.content, null);
+            defer std.testing.allocator.free(again.content);
+            try expect.toBeTrue(std.mem.indexOf(u8, again.content, case.package) != null);
+
+            if (loadAndSave(source, &edit)) |got| {
                 defer std.testing.allocator.free(got.content);
-                // The saved file loads, and says the same on a second save.
-                const again = try loadAndSave(got.content, null);
-                defer std.testing.allocator.free(again.content);
-                try std.testing.expectEqualStrings(got.content, again.content);
-                if (e != null) try expect.toBeTrue(std.mem.indexOf(u8, got.content, ".version = \"2.0.0\"") != null);
+                try expect.toBeTrue(case.editable);
+                const want = try std.mem.replaceOwned(u8, std.testing.allocator, case.package, "1.0.0", "2.0.0");
+                defer std.testing.allocator.free(want);
+                try expect.toBeTrue(std.mem.indexOf(u8, got.content, want) != null);
+            } else |err| {
+                try expect.toBeFalse(case.editable);
+                try std.testing.expectEqual(error.BackendPackageNotEditable, err);
             }
+        }
+    }
+
+    test "a multi-line string in a field the gui does not model is kept (#235 review)" {
+        const note = ".note =\n        \\\\see https://example.com // not a comment\n        \\\\\"{\n";
+        const got = try loadAndSave(".{ .name = \"x\", .backend_package = .{ .name = \"b\", .repo = \"local:../b\" }, " ++ note ++ ", .states = .{ \"main\" } }", null);
+        defer std.testing.allocator.free(got.content);
+        const again = try loadAndSave(got.content, null);
+        defer std.testing.allocator.free(again.content);
+        for ([_][]const u8{ got.content, again.content }) |content| {
+            try expect.toBeTrue(std.mem.indexOf(u8, content, std.mem.trimEnd(u8, note, "\n")) != null);
+            try expect.toBeTrue(std.mem.indexOf(u8, content, ".states = .{ \"main\" },") != null);
         }
     }
 

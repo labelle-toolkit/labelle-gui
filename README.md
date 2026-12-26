@@ -34,7 +34,7 @@ Run it whenever changes touch `src/project.zig` (project.labelle schema) or `src
 
 The gui doesn't generate `build.zig`, `build.zig.zon`, or `main.zig` itself. It writes a `project.labelle` (ZON, schema-compatible with `labelle-assembler`'s `ProjectConfig`) and shells out to the `labelle` launcher, which prims the package cache, resolves the right `labelle-assembler` binary, runs codegen, and runs `zig build`.
 
-Version pins (`core_version`, `engine_version`, `gfx_version`, `assembler_version`) are required fields on the project file — without `assembler_version` the launcher falls back to its own version when fetching the assembler binary, which 404s if the CLI and assembler aren't in lockstep. Defaults in `src/project.zig` match `labelle-cli/versions.zon` + the CLI's `build.zig.zon` assembler pin.
+A new project pins `core_version`, `engine_version`, `gfx_version` and `assembler_version`, so it builds the same whatever the installed CLI defaults to. The values are in `src/project.zig` and match `labelle-cli/versions.zon` and the CLI's default assembler. Saving an existing project does not add a pin it does not have.
 
 ## Project layout
 
