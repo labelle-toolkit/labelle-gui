@@ -30,6 +30,30 @@ pub fn skipWsAndComments(raw: []const u8, i: *usize) void {
     }
 }
 
+/// Advance `i`, which is at a `"` or an opening bracket, past the matching
+/// close.
+pub fn scanBracketOrString(raw: []const u8, i: *usize) void {
+    if (raw[i.*] != '"') {
+        i.* += 1;
+        while (i.* < raw.len) {
+            scanValue(raw, i);
+            if (i.* >= raw.len) return;
+            defer i.* += 1;
+            if (raw[i.*] != ',') return; // the matching close
+        }
+        return;
+    }
+    i.* += 1;
+    while (i.* < raw.len) {
+        if (raw[i.*] == '\\' and i.* + 1 < raw.len) {
+            i.* += 2;
+        } else if (raw[i.*] == '"') {
+            i.* += 1;
+            return;
+        } else i.* += 1;
+    }
+}
+
 /// Advance `i` over one ZON value expression. Stops at the byte after
 /// the value — at the next top-level `,` or at the outer closing
 /// bracket (which is *not* consumed). Strings, comments, and nested

@@ -99,9 +99,13 @@ test "tests:beforeAll" {
 }
 
 pub const ProjectConfigTests = struct {
-    test "defaults to bgfx backend" {
-        const cfg = project.ProjectConfig{ .name = "test" };
-        try expect.equal(cfg.backend, .bgfx);
+    test "a new project names its backend and tests backend packages (#234)" {
+        const proj = try project.Project.create(std.testing.allocator, "test");
+        defer proj.deinit();
+        try std.testing.expectEqualDeep(@as(?project.BackendPackage, project.default_backend_package), proj.config.backend_package);
+        try expect.equal(proj.extras.len, 2);
+        try expect.toBeTrue(std.mem.eql(u8, proj.extras[0], ".y_axis = .down"));
+        try expect.toBeTrue(std.mem.startsWith(u8, proj.extras[1], ".tests_backend_package = "));
     }
 
     test "defaults to zig_ecs" {
@@ -2337,7 +2341,9 @@ pub const ProjectFileTests = struct {
         defer allocator.free(content);
 
         try expect.toBeTrue(std.mem.indexOf(u8, content, ".name = \"test_project\"") != null);
-        try expect.toBeTrue(std.mem.indexOf(u8, content, ".backend = .bgfx") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "    .backend_package = .{ .name = \"bgfx\", .repo = \"github.com/labelle-toolkit/labelle-bgfx\", .version = \"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, "    .tests_backend_package = .{ .name = \"null\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, content, ".backend = ") == null);
         try expect.toBeTrue(std.mem.indexOf(u8, content, ".ecs = .zig_ecs") != null);
         try expect.toBeTrue(std.mem.indexOf(u8, content, ".initial_scene = \"main\"") != null);
     }
@@ -2452,7 +2458,7 @@ pub const ProjectFileTests = struct {
             .title = "Factory Overrides",
             .width = 1920,
             .height = 1080,
-            .backend = .wgpu,
+            .backend_package = @as(?project.BackendPackage, .{ .name = "wgpu", .repo = "github.com/labelle-toolkit/labelle-wgpu", .version = "0.10.0" }),
             .initial_scene = "splash",
             .engine_version = "1.36.0",
         });
@@ -2468,7 +2474,8 @@ pub const ProjectFileTests = struct {
         try expect.toBeTrue(std.mem.eql(u8, cfg.title, "Factory Overrides"));
         try expect.equal(cfg.width, 1920);
         try expect.equal(cfg.height, 1080);
-        try expect.equal(cfg.backend, .wgpu);
+        try expect.toBeTrue(std.mem.eql(u8, cfg.backend_package.?.name, "wgpu"));
+        try expect.toBeTrue(std.mem.eql(u8, cfg.backend_package.?.version, "0.10.0"));
         try expect.toBeTrue(std.mem.eql(u8, cfg.initial_scene, "splash"));
         try expect.toBeTrue(std.mem.eql(u8, cfg.engine_version, "1.36.0"));
         // Non-overridden fields keep their ProjectConfigFactory
@@ -2508,7 +2515,7 @@ pub const ProjectFileTests = struct {
             \\    .width = 1024,
             \\    .height = 768,
             \\    .target_fps = 60,
-            \\    .backend = .wgpu,
+            \\    .backend_package = .{ .name = "wgpu", .repo = "github.com/labelle-toolkit/labelle-wgpu", .version = "0.10.0" },
             \\    .ecs = .zig_ecs,
             \\    .initial_scene = "loading",
             \\    .states = .{ "loading", "playing" },
@@ -2542,7 +2549,8 @@ pub const ProjectFileTests = struct {
 
         const cfg = pm.current_project.?.config;
         try expect.toBeTrue(std.mem.eql(u8, cfg.name, "external_project"));
-        try expect.equal(cfg.backend, .wgpu);
+        try expect.toBeTrue(std.mem.eql(u8, cfg.backend_package.?.name, "wgpu"));
+        try expect.toBeTrue(std.mem.eql(u8, cfg.backend_package.?.version, "0.10.0"));
         try expect.equal(cfg.ecs, .zig_ecs);
         try expect.toBeTrue(std.mem.eql(u8, cfg.initial_scene, "loading"));
         try expect.equal(cfg.resources.len, 1);
@@ -2761,11 +2769,12 @@ pub const ProjectFileTests = struct {
 
         try expect.toBeTrue(pm2.current_project != null);
         try expect.toBeTrue(std.mem.eql(u8, pm2.current_project.?.config.name, "round_trip"));
-        try expect.equal(pm2.current_project.?.config.backend, .bgfx);
+        try std.testing.expectEqualDeep(@as(?project.BackendPackage, project.default_backend_package), pm2.current_project.?.config.backend_package);
+        try expect.toBeTrue(pm2.current_project.?.load_notice == null);
         try expect.equal(pm2.current_project.?.config.ecs, .zig_ecs);
     }
 
-    // labelle-gui#222: raylib was removed from `Backend`. A project saved
+    // labelle-gui#222: the raylib backend was removed. A project saved
     // with `.backend = .raylib` must still open, on the default backend,
     // with a notice and as an unsaved change, instead of a bare ParseZon.
     test "loadProject opens a removed-backend project on bgfx with a notice" {
@@ -2798,7 +2807,7 @@ pub const ProjectFileTests = struct {
             try pm.loadProject(temp_dir);
 
             const proj = pm.current_project.?;
-            try expect.equal(proj.config.backend, .bgfx);
+            try expect.toBeTrue(proj.config.backend_package == null);
             try expect.toBeTrue(std.mem.eql(u8, proj.config.name, "legacy_raylib"));
             try expect.toBeTrue(proj.is_dirty);
             const notice = proj.load_notice orelse return error.TestExpectedNotice;
@@ -2816,18 +2825,17 @@ pub const ProjectFileTests = struct {
         try expect.toBeTrue(std.mem.indexOf(u8, content, ".note = \".backend = .raylib\"") != null);
         try expect.toBeTrue(std.mem.indexOf(u8, content, ".states = .{ \"loading\", \"playing\" }") != null);
 
-        // The saved file loads as written: no notice, not dirty.
+        // The saved file loads as written, and still asks for the upgrade.
         var pm2 = project.ProjectManager.init(allocator);
         defer pm2.deinit();
         try pm2.loadProject(temp_dir);
-        try expect.equal(pm2.current_project.?.config.backend, .bgfx);
-        try expect.toBeTrue(pm2.current_project.?.load_notice == null);
+        try expect.toBeTrue(std.mem.indexOf(u8, pm2.current_project.?.load_notice.?, "labelle upgrade all") != null);
         try expect.toBeTrue(!pm2.current_project.?.is_dirty);
     }
 
     // A raylib project usually also pins `.backend_package` to
-    // labelle-raylib. That field is unmodeled (kept in `extras`), so it
-    // must be dropped, or Save would keep pointing at the removed package.
+    // labelle-raylib. It must be dropped, or Save would keep pointing at the
+    // removed package.
     test "loadProject drops a removed backend's backend_package" {
         const allocator = std.testing.allocator;
         const temp_dir = try createTempDir(allocator);
@@ -2856,7 +2864,7 @@ pub const ProjectFileTests = struct {
             try pm.loadProject(temp_dir);
 
             const proj = pm.current_project.?;
-            try expect.equal(proj.config.backend, .bgfx);
+            try expect.toBeTrue(proj.config.backend_package == null);
             try expect.toBeTrue(proj.is_dirty);
             const notice = proj.load_notice orelse return error.TestExpectedNotice;
             try expect.toBeTrue(std.mem.indexOf(u8, notice, "backend_package was dropped") != null);
@@ -2893,12 +2901,12 @@ pub const ProjectFileTests = struct {
             var pm = project.ProjectManager.init(allocator);
             defer pm.deinit();
             try pm.loadProject(temp_dir);
-            try expect.equal(pm.current_project.?.config.backend, .bgfx);
+            try expect.toBeTrue(pm.current_project.?.is_dirty);
             try expect.toBeTrue(pm.current_project.?.load_notice != null);
         }
     }
 
-    // labelle-gui#223: sokol was removed from `Backend` too (#219). Its
+    // labelle-gui#223: the sokol backend was removed too (#219). Its
     // projects open on the default backend the same way, and a
     // `.backend_package` pinned to labelle-sokol is dropped.
     test "loadProject opens a sokol project on bgfx with a notice" {
@@ -2929,7 +2937,7 @@ pub const ProjectFileTests = struct {
             try pm.loadProject(temp_dir);
 
             const proj = pm.current_project.?;
-            try expect.equal(proj.config.backend, .bgfx);
+            try expect.toBeTrue(proj.config.backend_package == null);
             try expect.toBeTrue(std.mem.eql(u8, proj.config.name, "legacy_sokol"));
             try expect.toBeTrue(proj.is_dirty);
             const notice = proj.load_notice orelse return error.TestExpectedNotice;
@@ -2974,7 +2982,6 @@ pub const ProjectFileTests = struct {
         const source =
             \\.{
             \\    .name = "pkg_case",
-            \\    .backend = .bgfx,
             \\    .backend_package = .{ .name = "raylib", .repo = "github.com/someone/my-backend", .version = "1.0.0" },
             \\    .ecs = .zig_ecs,
             \\}
@@ -3003,7 +3010,6 @@ pub const ProjectFileTests = struct {
         const source =
             \\.{
             \\    .name = "pkg_case",
-            \\    .backend = .bgfx,
             \\    .backend_package = .{ .name = "renderer", .repo = "https://github.com/labelle-toolkit/Labelle-Raylib.git", .version = "0.4.2" },
             \\    .ecs = .zig_ecs,
             \\}
@@ -3015,7 +3021,7 @@ pub const ProjectFileTests = struct {
             defer pm.deinit();
             try pm.loadProject(temp_dir);
             const proj = pm.current_project.?;
-            try expect.equal(proj.config.backend, .bgfx);
+            try expect.toBeTrue(proj.config.backend_package == null);
             const notice = proj.load_notice orelse return error.TestExpectedNotice;
             try expect.toBeTrue(std.mem.indexOf(u8, notice, "backend_package was dropped") != null);
             try pm.saveProject(temp_dir);
@@ -3023,24 +3029,94 @@ pub const ProjectFileTests = struct {
         const content = try std.Io.Dir.cwd().readFileAlloc(io_global.io(), labelle_path, allocator, .limited(1024 * 1024));
         defer allocator.free(content);
         try expect.toBeTrue(std.mem.indexOf(u8, content, "backend_package") == null);
+        // It names the old default, for `labelle upgrade` to rewrite.
+        try expect.toBeTrue(std.mem.indexOf(u8, content, ".backend = .bgfx,") != null);
     }
 
-    test "loadProject still refuses an unknown backend" {
+    fn loadAndSave(source: []const u8, edit: ?*const fn (*project.Project) void) !struct { content: []u8, notice: bool, dirty: bool } {
         const allocator = std.testing.allocator;
         const temp_dir = try createTempDir(allocator);
         defer deleteTempDir(allocator, temp_dir);
-
         const labelle_path = try std.fs.path.join(allocator, &.{ temp_dir, "project.labelle" });
         defer allocator.free(labelle_path);
-
-        std.Io.Dir.cwd().writeFile(io_global.io(), .{
-            .sub_path = labelle_path,
-            .data = ".{ .name = \"x\", .backend = .not_a_backend }",
-        }) catch unreachable;
+        try std.Io.Dir.cwd().writeFile(io_global.io(), .{ .sub_path = labelle_path, .data = source });
 
         var pm = project.ProjectManager.init(allocator);
         defer pm.deinit();
-        try expect.toBeTrue(std.meta.isError(pm.loadProject(temp_dir)));
+        try pm.loadProject(temp_dir);
+        const proj = pm.current_project.?;
+        const notice = proj.load_notice != null;
+        const dirty = proj.is_dirty;
+        if (edit) |f| f(proj);
+        try pm.saveProject(temp_dir);
+        return .{
+            .content = try std.Io.Dir.cwd().readFileAlloc(io_global.io(), labelle_path, allocator, .limited(1024 * 1024)),
+            .notice = notice,
+            .dirty = dirty,
+        };
+    }
+
+    // labelle-gui#234: the assembler dropped `.backend`. The editor keeps the
+    // key for `labelle upgrade` to rewrite, whatever its tag.
+    test "a project that still has .backend keeps it on save and shows a notice (#234)" {
+        for ([_][]const u8{ "wgpu", "null", "not_a_backend" }) |tag| {
+            const key = try std.fmt.allocPrint(std.testing.allocator, ".backend = .{s}", .{tag});
+            defer std.testing.allocator.free(key);
+            const source = try std.fmt.allocPrint(std.testing.allocator, ".{{ .name = \"x\", {s}, .ecs = .zig_ecs }}", .{key});
+            defer std.testing.allocator.free(source);
+            const got = try loadAndSave(source, null);
+            defer std.testing.allocator.free(got.content);
+            try expect.toBeTrue(got.notice);
+            try expect.toBeFalse(got.dirty);
+            try expect.toBeTrue(std.mem.indexOf(u8, got.content, key) != null);
+            try expect.toBeTrue(std.mem.indexOf(u8, got.content, "backend_package") == null);
+        }
+    }
+
+    test "a project with no backend at all is not given one on save (#234)" {
+        const got = try loadAndSave(".{ .name = \"x\" }", null);
+        defer std.testing.allocator.free(got.content);
+        try expect.toBeTrue(got.notice);
+        try expect.toBeTrue(std.mem.indexOf(u8, got.content, "backend") == null);
+    }
+
+    const package_with_extras =
+        \\.{
+        \\        // our fork
+        \\        .name = "bgfx",
+        \\        .repo = "github.com/me/labelle-bgfx",
+        \\        .version = "0.61.1", // pinned
+        \\        .subdir = "pkg/{a}"
+        \\    }
+    ;
+
+    test "saving keeps an unedited backend_package as written (#234)" {
+        const got = try loadAndSave(".{ .name = \"x\", .backend_package = " ++ package_with_extras ++ " // the last field\n}", null);
+        defer std.testing.allocator.free(got.content);
+        try expect.toBeFalse(got.notice);
+        try expect.toBeTrue(std.mem.indexOf(u8, got.content, "    .backend_package = " ++ package_with_extras ++ ",\n") != null);
+    }
+
+    test "editing the backend version changes nothing else of the package (#234)" {
+        const got = try loadAndSave(".{ .name = \"x\", .backend_package = " ++ package_with_extras ++ " }", &struct {
+            fn edit(proj: *project.Project) void {
+                proj.config.backend_package.?.version = "0.62.0";
+            }
+        }.edit);
+        defer std.testing.allocator.free(got.content);
+        const want = try std.mem.replaceOwned(u8, std.testing.allocator, package_with_extras, "0.61.1", "0.62.0");
+        defer std.testing.allocator.free(want);
+        try expect.toBeTrue(std.mem.indexOf(u8, got.content, want) != null);
+    }
+
+    test "a package field that was not in the file is added when set (#234)" {
+        const got = try loadAndSave(".{ .name = \"x\", .backend_package = .{ .name = \"bgfx\", .repo = \"local:C:\\\\src\" } }", &struct {
+            fn edit(proj: *project.Project) void {
+                proj.config.backend_package.?.version = "1.0.0";
+            }
+        }.edit);
+        defer std.testing.allocator.free(got.content);
+        try expect.toBeTrue(std.mem.indexOf(u8, got.content, ".backend_package = .{ .version = \"1.0.0\", .name = \"bgfx\", .repo = \"local:C:\\\\src\" },") != null);
     }
 
     // Regression for #125: opening flying-platform-labelle in the gui

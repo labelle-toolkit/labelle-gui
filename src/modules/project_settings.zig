@@ -22,6 +22,7 @@ const description_cap = 256;
 const title_cap = 128;
 const scene_cap = 64;
 const version_cap = 32;
+const repo_cap = 256;
 
 pub const ProjectSettings = struct {
     name: [name_cap:0]u8 = @splat(0),
@@ -37,7 +38,10 @@ pub const ProjectSettings = struct {
     height: i32 = 600,
     target_fps: i32 = 60,
 
-    backend: project.Backend = project.default_backend,
+    backend_name: [scene_cap:0]u8 = @splat(0),
+    backend_repo: [repo_cap:0]u8 = @splat(0),
+    /// Long enough for a `local:` path.
+    backend_version: [repo_cap:0]u8 = @splat(0),
     ecs: project.EcsChoice = .zig_ecs,
 
     /// `ProjectManager.generation` value at the time these buffers
@@ -86,7 +90,13 @@ fn render(app: *App) void {
     _ = zgui.inputInt("Target FPS", .{ .v = &s.target_fps });
 
     zgui.separator();
-    _ = zgui.comboFromEnum("Backend", &s.backend);
+    if (proj.config.backend_package != null) {
+        _ = zgui.inputText("Backend", .{ .buf = &s.backend_name });
+        _ = zgui.inputText("Backend repo", .{ .buf = &s.backend_repo });
+        _ = zgui.inputText("Backend version", .{ .buf = &s.backend_version });
+    } else {
+        zgui.textDisabled("Backend: run `labelle upgrade all` in the project's folder", .{});
+    }
     _ = zgui.comboFromEnum("ECS", &s.ecs);
 
     zgui.separator();
@@ -124,7 +134,10 @@ fn syncFromConfig(s: *ProjectSettings, proj: *const project.Project) void {
     s.width = @intCast(c.width);
     s.height = @intCast(c.height);
     s.target_fps = @intCast(c.target_fps);
-    s.backend = c.backend;
+    const backend: project.BackendPackage = c.backend_package orelse .{};
+    buf.writeZeroed(&s.backend_name, backend.name);
+    buf.writeZeroed(&s.backend_repo, backend.repo);
+    buf.writeZeroed(&s.backend_version, backend.version);
     s.ecs = c.ecs;
 }
 
@@ -166,7 +179,11 @@ fn applyBuffers(app: *App, proj: *project.Project) !void {
     proj.config.width = @intCast(@max(s.width, 0));
     proj.config.height = @intCast(@max(s.height, 0));
     proj.config.target_fps = @intCast(@max(s.target_fps, 0));
-    proj.config.backend = s.backend;
+    if (proj.config.backend_package != null) proj.config.backend_package = .{
+        .name = try a.dupe(u8, bufStr(&s.backend_name)),
+        .repo = try a.dupe(u8, bufStr(&s.backend_repo)),
+        .version = try a.dupe(u8, bufStr(&s.backend_version)),
+    };
     proj.config.ecs = s.ecs;
     proj.markDirty();
 }
