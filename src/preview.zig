@@ -62,7 +62,7 @@ const WNOHANG: c_int = 1;
 /// `environ`. On Windows a session can't start (`error.UnsupportedOs`) and
 /// stays idle, and the functions that would touch those calls return early
 /// at comptime, so the editor itself builds and runs there (#230).
-const preview_supported = builtin.os.tag != .windows;
+pub const preview_supported = builtin.os.tag != .windows;
 
 fn libcErrno() c_int {
     return if (builtin.os.tag == .macos) __error().* else __errno_location().*;

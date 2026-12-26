@@ -49,25 +49,19 @@ comptime {
     _ = ui_kit;
 }
 
-/// Wall-clock seconds since the Unix epoch; replacement for the
-/// `std.time.timestamp` helper removed in Zig 0.16. Used only to
-/// generate unique scratch directory names in tests.
+/// Wall-clock seconds since the Unix epoch. Used only to generate
+/// unique scratch directory names in tests.
 fn timestampSeconds() i64 {
-    const native_os = @import("builtin").os.tag;
-    switch (native_os) {
-        .windows => {
-            var ft: std.os.windows.FILETIME = undefined;
-            std.os.windows.kernel32.GetSystemTimeAsFileTime(&ft);
-            const ticks: i64 = (@as(i64, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-            const unix_epoch_offset: i64 = 11644473600;
-            return @divTrunc(ticks, 10_000_000) - unix_epoch_offset;
-        },
-        else => {
-            var ts: std.posix.timespec = undefined;
-            _ = std.posix.system.clock_gettime(.REALTIME, &ts);
-            return ts.sec;
-        },
-    }
+    return std.Io.Clock.real.now(std.testing.io).toSeconds();
+}
+
+/// Where the filesystem tests make their scratch directories. Windows has no
+/// `/tmp`; there they go where `std.testing.tmpDir` puts its own.
+const tmp_base = if (@import("builtin").os.tag == .windows) ".zig-cache/tmp" else "/tmp";
+
+fn createScratchDir(dir_name: []const u8) !void {
+    if (@import("builtin").os.tag == .windows) try std.Io.Dir.cwd().createDirPath(io_global.io(), tmp_base);
+    try std.Io.Dir.cwd().createDir(io_global.io(), dir_name, .default_dir);
 }
 
 test {
@@ -2312,10 +2306,9 @@ pub const SceneTemplateTests = struct {
 
 pub const ProjectFileTests = struct {
     fn createTempDir(allocator: std.mem.Allocator) ![]const u8 {
-        const tmp_base = "/tmp";
         const ts = timestampSeconds();
         const dir_name = try std.fmt.allocPrint(allocator, "{s}/labelle_test_{d}", .{ tmp_base, ts });
-        try std.Io.Dir.cwd().createDir(io_global.io(), dir_name, .default_dir);
+        try createScratchDir(dir_name);
         return dir_name;
     }
 
@@ -4188,7 +4181,6 @@ pub const ScenesAvailableTests = struct {
     // up before it surprises the UI code.
 
     fn createTempDir(allocator: std.mem.Allocator) ![]const u8 {
-        const tmp_base = "/tmp";
         const ts = timestampSeconds();
         // Disambiguate by both ts and an incrementing index so two tests
         // running back-to-back inside the same second don't collide on
@@ -4198,7 +4190,7 @@ pub const ScenesAvailableTests = struct {
         };
         Counter.i += 1;
         const dir_name = try std.fmt.allocPrint(allocator, "{s}/labelle_scenes_{d}_{d}", .{ tmp_base, ts, Counter.i });
-        try std.Io.Dir.cwd().createDir(io_global.io(), dir_name, .default_dir);
+        try createScratchDir(dir_name);
         return dir_name;
     }
 
@@ -4432,6 +4424,7 @@ pub const PreviewTransportTests = struct {
     }
 
     test "bindListener picks a port and lands in .listening" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
 
@@ -4442,6 +4435,7 @@ pub const PreviewTransportTests = struct {
     }
 
     test "hello frame transitions .connecting → .running and records engine_pid" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
         try sess.bindListener();
@@ -4459,6 +4453,7 @@ pub const PreviewTransportTests = struct {
     }
 
     test "frame_offer fires on_frame_offer callback with shm_name + dims + format" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         const Capture = struct {
             var got_name: [64]u8 = @splat(0);
             var got_name_len: usize = 0;
@@ -4512,6 +4507,7 @@ pub const PreviewTransportTests = struct {
     }
 
     test "frame_offer forwards format=iosurface_bgra8 to the callback" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         // The format-dispatch wiring lives in App.attachGameView / the
         // GameView consumer; this test stops one level shy of that, at
         // the JSON parser. We assert the parser hands the borrowed
@@ -4555,6 +4551,7 @@ pub const PreviewTransportTests = struct {
     }
 
     test "bye frame transitions .running → .stopped and records reason" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
         try sess.bindListener();
@@ -4571,6 +4568,7 @@ pub const PreviewTransportTests = struct {
     }
 
     test "EOF without bye lands in .crashed" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
         try sess.bindListener();
@@ -4592,6 +4590,7 @@ pub const PreviewTransportTests = struct {
     // `.running` forever showing a frozen "last heartbeat".
 
     test "heartbeat watchdog fires when a connected engine goes silent" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
         try sess.bindListener();
@@ -4613,6 +4612,7 @@ pub const PreviewTransportTests = struct {
     }
 
     test "heartbeat traffic keeps a session in .running past the watchdog window" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
         try sess.bindListener();
@@ -4646,6 +4646,7 @@ pub const PreviewTransportTests = struct {
     }
 
     test "heartbeatAgeMs is null before hello and bounded after" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
         try sess.bindListener();
@@ -4679,6 +4680,7 @@ pub const PreviewLiveStderrTests = struct {
     // by the subprocess-exit test below and by `zig build smoke`.
 
     test "consumeStderr yields fresh bytes once and advances the cursor" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
         try sess.bindListener();
@@ -4708,6 +4710,7 @@ pub const PreviewLiveStderrTests = struct {
     }
 
     test "bindListener resets the consumeStderr cursor and buffer" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         // Run #1 leaves a non-empty stderr_buf and a partially-consumed
         // cursor. Run #2 (`bindListener`) must reset both — otherwise
         // the panel would see stale bytes from the previous build.
@@ -4849,6 +4852,7 @@ pub const PreviewLiveStderrTests = struct {
     }
 
     test "subprocess-exit early detection transitions .listening → .crashed before the 60s timeout" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
         try sess.bindListener();
@@ -4929,6 +4933,7 @@ pub const PreviewLiveStderrTests = struct {
     //     delivered before the racing `poll`. That poll sees EOF with
     //     the child un-reapable — the precise #79 window.
     test "clean child exit while running lands in .stopped not .crashed (EOF races waitpid)" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
 
@@ -5001,6 +5006,7 @@ pub const PreviewLiveStderrTests = struct {
     // reason must carry the exit code (proving the crash verdict came
     // from the reaped exit status, not the generic EOF string).
     test "non-zero child exit while running still lands in .crashed (EOF races waitpid)" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
 
@@ -5178,6 +5184,7 @@ pub const PreviewBinaryPlaneTests = struct {
     }
 
     test "component_changed binary frame fires on_component_changed callback" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         const Capture = struct {
             var fired: bool = false;
             var got_entity: u64 = 0;
@@ -5239,6 +5246,7 @@ pub const PreviewBinaryPlaneTests = struct {
     }
 
     test "node_entered binary frame fires on_node_entered callback" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         const Capture = struct {
             var fired: bool = false;
             var got_flow: [64]u8 = @splat(0);
@@ -5292,6 +5300,7 @@ pub const PreviewBinaryPlaneTests = struct {
     // just verify the decoder consumes the bytes so following
     // frames stay aligned.
     test "entity_created binary frame is consumed (no callback)" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
         const fd = try connectPair(&sess);
@@ -5327,6 +5336,7 @@ pub const PreviewBinaryPlaneTests = struct {
     // `entity_destroyed` has no callback slot today either — confirm
     // the 8-byte payload is consumed and the stream stays aligned.
     test "entity_destroyed binary frame is consumed (no callback)" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
         const fd = try connectPair(&sess);
@@ -5350,6 +5360,7 @@ pub const PreviewBinaryPlaneTests = struct {
     // #100) — confirm the variable-length payload is fully consumed
     // so the stream stays aligned for the next frame.
     test "pin_value binary frame is consumed (no callback)" {
+        if (comptime !preview.preview_supported) return error.SkipZigTest;
         var sess = preview.PreviewSession.init(std.testing.allocator);
         defer sess.deinit();
         const fd = try connectPair(&sess);
@@ -7038,10 +7049,10 @@ pub const AtomicWriteTests = struct {
         Counter.i += 1;
         const dir_name = try std.fmt.allocPrint(
             allocator,
-            "/tmp/labelle_atomic_{d}_{d}",
+            tmp_base ++ "/labelle_atomic_{d}_{d}",
             .{ ts, Counter.i },
         );
-        try std.Io.Dir.cwd().createDir(io_global.io(), dir_name, .default_dir);
+        try createScratchDir(dir_name);
         return dir_name;
     }
 
@@ -8318,10 +8329,10 @@ pub const FlowCycleTests = struct {
         const ts = timestampSeconds();
         const dir_name = try std.fmt.allocPrint(
             allocator,
-            "/tmp/labelle_flowcycle_{d}",
+            tmp_base ++ "/labelle_flowcycle_{d}",
             .{ts},
         );
-        try std.Io.Dir.cwd().createDir(io_global.io(), dir_name, .default_dir);
+        try createScratchDir(dir_name);
         return dir_name;
     }
 

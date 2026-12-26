@@ -85,6 +85,46 @@ jobs:
           path: labelle-gui/zig-out/bin/
           if-no-files-found: error
 
+  # The unit tests on Windows, which has no preview session: the tests that
+  # need its POSIX sockets skip themselves there (#237).
+  windows-tests:
+    runs-on: windows-latest
+    name: Unit Tests (Windows)
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: labelle-gui
+
+    steps:
+      - name: Checkout labelle-gui
+        uses: actions/checkout@v4
+        with:
+          path: labelle-gui
+
+      - name: Checkout labelle-engine sibling
+        uses: actions/checkout@v4
+        with:
+          repository: labelle-toolkit/labelle-engine
+          ref: main
+          path: labelle-engine
+
+      - name: Checkout labelle-core sibling
+        uses: actions/checkout@v4
+        with:
+          repository: labelle-toolkit/labelle-core
+          ref: main
+          path: labelle-core
+
+      # Keeps its own cache of the Zig packages and builds.
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Unit Tests (zspec)
+        run: zig build test -Dcpu=baseline
+
   # ImGui Test Engine harness — downloads the gui-tests binary built by
   # the `build` job and runs it under Xvfb. No Zig toolchain or build
   # step needed here; the heavy compilation happened once upstream.
