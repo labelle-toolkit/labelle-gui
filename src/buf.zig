@@ -14,6 +14,13 @@ pub fn writeZeroed(dst: []u8, src: []const u8) void {
     @memcpy(dst[0..n], src[0..n]);
 }
 
+/// Whether `src`, filled with `writeZeroed(src, original)`, was edited since.
+/// When it was not, keep `original`: `src` holds only what fitted.
+pub fn edited(src: []const u8, original: []const u8) bool {
+    const shown = original[0..@min(src.len, original.len)];
+    return !std.mem.eql(u8, std.mem.sliceTo(src, 0), std.mem.sliceTo(shown, 0));
+}
+
 /// Append `chunk` to a rolling tail buffer, dropping from the front
 /// when the result would exceed `cap`. Optional `cursor` is a
 /// consumer-side read offset that gets shifted by the same amount
@@ -62,6 +69,18 @@ pub fn appendCapped(
 }
 
 const testing = std.testing;
+
+test "edited: a value cut to fit the buffer is not an edit" {
+    var b: [4]u8 = undefined;
+    writeZeroed(&b, "abcdef");
+    try testing.expect(!edited(&b, "abcdef"));
+    b[3] = 0;
+    try testing.expect(edited(&b, "abcdef"));
+    writeZeroed(&b, "ab");
+    try testing.expect(!edited(&b, "ab"));
+    b[2] = 'c';
+    try testing.expect(edited(&b, "ab"));
+}
 
 test "appendCapped no-op on empty chunk" {
     var list: std.ArrayList(u8) = .empty;

@@ -51,11 +51,24 @@ pub const default_backend_package: BackendPackage = .{
     .version = "0.62.0",
 };
 
+/// A new project: the tested-coherent set from `labelle-cli/versions.zon`
+/// and the assembler that goes with it. All pinned, so the project builds the
+/// same whatever versions the installed CLI defaults to.
+const new_project_config: ProjectConfig = .{
+    .name = "",
+    .backend_package = default_backend_package,
+    .core_version = "4.0.0",
+    .engine_version = "8.0.0",
+    .gfx_version = "4.0.0",
+    .assembler_version = "0.155.0",
+};
+
 /// Fields of a new project that the gui does not model, so they go in
-/// `Project.extras`: the axis the assembler requires, and the backend
-/// `labelle test` builds the project's tests on.
+/// `Project.extras`: the Y axis, which the assembler requires and the
+/// viewports draw upwards, and the backend `labelle test` builds the
+/// project's tests on.
 const new_project_extras = [_][]const u8{
-    ".y_axis = .down",
+    ".y_axis = .up",
     ".tests_backend_package = .{ .name = \"null\", .repo = \"github.com/labelle-toolkit/labelle-null\", .version = \"0.6.0\" }",
 };
 
@@ -106,10 +119,11 @@ pub const ProjectConfig = struct {
     backend_package: ?BackendPackage = null,
     ecs: EcsChoice = .zig_ecs,
     initial_scene: []const u8 = "main",
-    core_version: []const u8 = "4.0.0",
-    engine_version: []const u8 = "8.0.0",
-    gfx_version: []const u8 = "4.0.0",
-    assembler_version: []const u8 = "0.155.0",
+    /// Empty when the file does not pin it.
+    core_version: []const u8 = "",
+    engine_version: []const u8 = "",
+    gfx_version: []const u8 = "",
+    assembler_version: []const u8 = "",
     /// Sprite atlas resources — name + JSON manifest + texture file. The
     /// engine consumes these via the generated `main.zig` (see assembler
     /// codegen). Defaults to empty; the editor adds entries.
@@ -168,11 +182,12 @@ pub const Project = struct {
             .allocator = allocator,
             .arena = arena,
             .dir = null,
-            .config = .{ .name = name_copy, .backend_package = default_backend_package },
+            .config = new_project_config,
             .extras = &new_project_extras,
             .is_dirty = true,
             .scenes_cache = null,
         };
+        project.config.name = name_copy;
         return project;
     }
 
@@ -375,12 +390,17 @@ pub const ProjectManager = struct {
             }, 0);
             removed_name = removed.name;
         }
+        // Whether the file now says the old default, not another backend that
+        // was beside the removed package.
+        var now_default = removed_name != null;
         var dropped_package: ?[]const u8 = null;
         if (try findRemovedBackendPackage(arena_alloc, source)) |package| {
+            // Without a `.backend` the project would name no backend.
+            const no_key = findTopLevelField(source, "backend") == null;
+            now_default = now_default or no_key;
             source = try std.mem.concatWithSentinel(arena_alloc, u8, &.{
                 source[0..package.start],
-                // Without a `.backend` the project would name no backend.
-                if (findTopLevelField(source, "backend") == null) ".backend = ." ++ legacy_default_tag ++ "," else "",
+                if (no_key) ".backend = ." ++ legacy_default_tag ++ "," else "",
                 source[package.end..],
             }, 0);
             dropped_package = package.name;
@@ -411,8 +431,12 @@ pub const ProjectManager = struct {
         const load_notice: ?[]const u8 = if (removed_name) |name|
             try std.fmt.allocPrint(
                 arena_alloc,
-                "The {s} backend was removed. This project now uses " ++ legacy_default_tag ++ "{s}. Save it. " ++ upgrade_hint,
-                .{ name, if (dropped_package != null) ", and its backend_package was dropped" else "" },
+                "The {s} backend was removed.{s}{s} Save this project. " ++ upgrade_hint,
+                .{
+                    name,
+                    if (dropped_package != null) " Its backend_package was dropped." else "",
+                    if (now_default) " This project now uses " ++ legacy_default_tag ++ "." else "",
+                },
             )
         else if (findTopLevelField(source, "backend") != null)
             "This project has the `.backend` key, which was replaced by `.backend_package`. " ++ upgrade_hint
@@ -719,44 +743,61 @@ fn skipWhitespace(raw: []const u8, i: *usize) void {
     }
 }
 
-/// Write the value of `.backend_package`. With `source`, the text it was
+/// The value of `.backend_package` to write. With `source`, the text it was
 /// loaded from, only the strings that changed are replaced, so other fields
-/// (`.subdir`), comments and layout stay.
-fn renderBackendPackage(
-    allocator: std.mem.Allocator,
-    out: *std.ArrayList(u8),
-    package: BackendPackage,
-    source: ?[]const u8,
-) !void {
-    var text = try allocator.dupe(u8, trimValue(source orelse ".{ .name = \"\", .repo = \"\", .version = \"\" }"));
-    defer allocator.free(text);
-    inline for (.{ "name", "repo", "version" }) |field| {
-        const next = try replaceStringField(allocator, text, field, @field(package, field));
-        allocator.free(text);
-        text = next;
+/// (`.subdir`), comments and layout stay. A spelling the scanner does not
+/// handle (`.@"name"`, a multi-line string) can make that edit go wrong, so
+/// the text is read back; when it does not say `package`, a plain literal is
+/// written instead.
+fn renderBackendPackage(arena: std.mem.Allocator, package: BackendPackage, source: ?[]const u8) ![]const u8 {
+    if (source) |text| {
+        if (try saysPackage(arena, text, package)) return text;
+        var edited: ?[]const u8 = trimValue(text);
+        inline for (.{ "name", "repo", "version" }) |field| {
+            if (edited) |t| edited = try replaceStringField(arena, t, field, @field(package, field));
+        }
+        if (edited) |t| {
+            const whole = try std.mem.concat(arena, u8, &.{ t, text[trimValue(text).len..] });
+            if (try saysPackage(arena, whole, package)) return whole;
+        }
     }
-    try out.appendSlice(allocator, text);
+    return std.fmt.allocPrint(arena, ".{{ .name = \"{f}\", .repo = \"{f}\", .version = \"{f}\" }}", .{
+        std.zig.fmtString(package.name), std.zig.fmtString(package.repo), std.zig.fmtString(package.version),
+    });
 }
 
-/// A copy of the struct literal `text` with its string field `field` set to
-/// `value`. A field that is not there is added, unless `value` is empty.
-fn replaceStringField(allocator: std.mem.Allocator, text: []const u8, field: []const u8, value: []const u8) ![]u8 {
+/// Whether `text` parses to exactly `package`.
+fn saysPackage(arena: std.mem.Allocator, text: []const u8, package: BackendPackage) !bool {
+    var diag: std.zon.parse.Diagnostics = undefined;
+    const parsed = std.zon.parse.fromSlice(BackendPackage, .{
+        .gpa = arena,
+        .arena = arena,
+        .source = try arena.dupeSentinel(u8, text, 0),
+        .diagnostics = &diag,
+        .ignore_unknown_fields = true,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return false,
+    };
+    return std.mem.eql(u8, parsed.name, package.name) and
+        std.mem.eql(u8, parsed.repo, package.repo) and
+        std.mem.eql(u8, parsed.version, package.version);
+}
+
+/// The struct literal `text` with its string field `field` set to `value`,
+/// adding the field when it is not there. null when the field's value is not
+/// a plain `"..."`.
+fn replaceStringField(arena: std.mem.Allocator, text: []const u8, field: []const u8, value: []const u8) !?[]const u8 {
     if (findTopLevelField(text, field)) |span| {
         const old = trimValue(text[span.value_start..span.value_end]);
-        const old_z = try allocator.dupeSentinel(u8, old, 0);
-        defer allocator.free(old_z);
-        if (std.zig.string_literal.parseAlloc(allocator, old_z)) |parsed| {
-            defer allocator.free(parsed);
-            if (std.mem.eql(u8, parsed, value)) return allocator.dupe(u8, text);
-        } else |err| if (err == error.OutOfMemory) return error.OutOfMemory;
-        return std.fmt.allocPrint(allocator, "{s}\"{f}\"{s}", .{
+        if (old.len < 2 or old[0] != '"' or old[old.len - 1] != '"') return null;
+        return try std.fmt.allocPrint(arena, "{s}\"{f}\"{s}", .{
             text[0..span.value_start], std.zig.fmtString(value), text[span.value_start + old.len ..],
         });
     }
-    if (value.len == 0) return allocator.dupe(u8, text);
-    // `text` starts with `.{`: it was parsed as a struct.
-    const at = std.mem.indexOfScalar(u8, text, '{').? + 1;
-    return std.fmt.allocPrint(allocator, "{s} .{s} = \"{f}\",{s}", .{ text[0..at], field, std.zig.fmtString(value), text[at..] });
+    if (value.len == 0) return text;
+    const at = (std.mem.indexOfScalar(u8, text, '{') orelse return null) + 1;
+    return try std.fmt.allocPrint(arena, "{s} .{s} = \"{f}\",{s}", .{ text[0..at], field, std.zig.fmtString(value), text[at..] });
 }
 
 /// The value without the whitespace and comments `FieldSpan` can leave at
@@ -772,6 +813,14 @@ fn trimValue(value: []const u8) []const u8 {
         } else i += 1;
         end = i;
     }
+}
+
+/// Write a field and its comma. A comment after the value goes after the
+/// comma: before it, the comma would be part of the comment.
+fn appendField(allocator: std.mem.Allocator, out: *std.ArrayList(u8), prefix: []const u8, text: []const u8) !void {
+    const value = trimValue(text);
+    const rest = std.mem.trim(u8, text[value.len..], " \t\r\n");
+    try out.print(allocator, "    {s}{s},{s}{s}\n", .{ prefix, value, if (rest.len > 0) " " else "", rest });
 }
 
 /// Format a `ProjectConfig` as ZON source matching `labelle-assembler`'s
@@ -795,16 +844,18 @@ fn renderProjectLabelle(
     try buf.print(allocator, "    .height = {d},\n", .{cfg.height});
     try buf.print(allocator, "    .target_fps = {d},\n", .{cfg.target_fps});
     if (cfg.backend_package) |package| {
-        try buf.appendSlice(allocator, "    .backend_package = ");
-        try renderBackendPackage(allocator, &buf, package, backend_package_source);
-        try buf.appendSlice(allocator, ",\n");
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        try appendField(allocator, &buf, ".backend_package = ", try renderBackendPackage(arena.allocator(), package, backend_package_source));
     }
     try buf.print(allocator, "    .ecs = .{s},\n", .{@tagName(cfg.ecs)});
     try buf.print(allocator, "    .initial_scene = \"{s}\",\n", .{cfg.initial_scene});
-    try buf.print(allocator, "    .core_version = \"{s}\",\n", .{cfg.core_version});
-    try buf.print(allocator, "    .engine_version = \"{s}\",\n", .{cfg.engine_version});
-    try buf.print(allocator, "    .gfx_version = \"{s}\",\n", .{cfg.gfx_version});
-    try buf.print(allocator, "    .assembler_version = \"{s}\",\n", .{cfg.assembler_version});
+    // A pin the file did not have stays out: writing one would move the
+    // project to a version nobody chose.
+    inline for (.{ "core_version", "engine_version", "gfx_version", "assembler_version" }) |pin| {
+        const version = @field(cfg, pin);
+        if (version.len > 0) try buf.print(allocator, "    .{s} = \"{s}\",\n", .{ pin, version });
+    }
 
     if (cfg.resources.len > 0) {
         try buf.appendSlice(allocator, "    .resources = .{\n");
@@ -825,9 +876,7 @@ fn renderProjectLabelle(
     // not their original indentation level — good enough; the file is
     // still ZON-parseable and human-editable.
     for (extras) |field_text| {
-        try buf.appendSlice(allocator, "    ");
-        try buf.appendSlice(allocator, field_text);
-        try buf.appendSlice(allocator, ",\n");
+        try appendField(allocator, &buf, "", field_text);
     }
 
     try buf.appendSlice(allocator, "}\n");

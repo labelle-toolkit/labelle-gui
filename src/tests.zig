@@ -104,7 +104,7 @@ pub const ProjectConfigTests = struct {
         defer proj.deinit();
         try std.testing.expectEqualDeep(@as(?project.BackendPackage, project.default_backend_package), proj.config.backend_package);
         try expect.equal(proj.extras.len, 2);
-        try expect.toBeTrue(std.mem.eql(u8, proj.extras[0], ".y_axis = .down"));
+        try expect.toBeTrue(std.mem.eql(u8, proj.extras[0], ".y_axis = .up"));
         try expect.toBeTrue(std.mem.startsWith(u8, proj.extras[1], ".tests_backend_package = "));
     }
 
@@ -3094,7 +3094,7 @@ pub const ProjectFileTests = struct {
         const got = try loadAndSave(".{ .name = \"x\", .backend_package = " ++ package_with_extras ++ " // the last field\n}", null);
         defer std.testing.allocator.free(got.content);
         try expect.toBeFalse(got.notice);
-        try expect.toBeTrue(std.mem.indexOf(u8, got.content, "    .backend_package = " ++ package_with_extras ++ ",\n") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, got.content, "    .backend_package = " ++ package_with_extras ++ ", // the last field\n") != null);
     }
 
     test "editing the backend version changes nothing else of the package (#234)" {
@@ -3107,6 +3107,46 @@ pub const ProjectFileTests = struct {
         const want = try std.mem.replaceOwned(u8, std.testing.allocator, package_with_extras, "0.61.1", "0.62.0");
         defer std.testing.allocator.free(want);
         try expect.toBeTrue(std.mem.indexOf(u8, got.content, want) != null);
+    }
+
+    test "an unusual spelling of the package survives a save, edited or not (#235 review)" {
+        const edit = struct {
+            fn edit(proj: *project.Project) void {
+                proj.config.backend_package.?.version = "2.0.0";
+            }
+        }.edit;
+        for ([_][]const u8{
+            ".{ .@\"name\" = \"bgfx\", .repo = \"github.com/a/b\", .version = \"1.0.0\" }",
+            ".{ .name = \"bgfx\", .repo =\n\\\\https://github.com/a/b\n, .version = \"1.0.0\" }",
+            ".{ .name = \"bgfx\", .repo = .{ 'g' }, .version = .{} }",
+        }) |package| {
+            const source = try std.fmt.allocPrint(std.testing.allocator, ".{{ .name = \"x\", .backend_package = {s}, .ecs = .zig_ecs }}", .{package});
+            defer std.testing.allocator.free(source);
+            for ([_]?*const fn (*project.Project) void{ null, &edit }) |e| {
+                const got = try loadAndSave(source, e);
+                defer std.testing.allocator.free(got.content);
+                // The saved file loads, and says the same on a second save.
+                const again = try loadAndSave(got.content, null);
+                defer std.testing.allocator.free(again.content);
+                try std.testing.expectEqualStrings(got.content, again.content);
+                if (e != null) try expect.toBeTrue(std.mem.indexOf(u8, got.content, ".version = \"2.0.0\"") != null);
+            }
+        }
+    }
+
+    test "a comment after a field without a comma stays a comment (#235 review)" {
+        const got = try loadAndSave(".{ .name = \"x\", .backend = .wgpu // renderer\n, .states = .{ \"main\" } }", null);
+        defer std.testing.allocator.free(got.content);
+        try expect.toBeTrue(std.mem.indexOf(u8, got.content, "    .backend = .wgpu, // renderer\n    .states = .{ \"main\" },\n") != null);
+        const again = try loadAndSave(got.content, null);
+        defer std.testing.allocator.free(again.content);
+    }
+
+    test "saving does not pin a version the file did not pin (#235 review)" {
+        const got = try loadAndSave(".{ .name = \"x\", .backend = .bgfx, .core_version = \"2.0.0\" }", null);
+        defer std.testing.allocator.free(got.content);
+        try expect.toBeTrue(std.mem.indexOf(u8, got.content, ".core_version = \"2.0.0\"") != null);
+        try expect.toBeTrue(std.mem.indexOf(u8, got.content, "assembler_version") == null);
     }
 
     test "a package field that was not in the file is added when set (#234)" {

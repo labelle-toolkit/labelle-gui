@@ -168,26 +168,28 @@ fn applyBuffers(app: *App, proj: *project.Project) !void {
     const a = proj.arena.allocator();
     const s = &app.project_settings;
 
-    proj.config.name = try a.dupe(u8, bufStr(&s.name));
-    proj.config.description = try a.dupe(u8, bufStr(&s.description));
-    proj.config.title = try a.dupe(u8, bufStr(&s.title));
-    proj.config.initial_scene = try a.dupe(u8, bufStr(&s.initial_scene));
-    proj.config.core_version = try a.dupe(u8, bufStr(&s.core_version));
-    proj.config.engine_version = try a.dupe(u8, bufStr(&s.engine_version));
-    proj.config.gfx_version = try a.dupe(u8, bufStr(&s.gfx_version));
-    proj.config.assembler_version = try a.dupe(u8, bufStr(&s.assembler_version));
+    try applyString(a, &proj.config.name, &s.name);
+    try applyString(a, &proj.config.description, &s.description);
+    try applyString(a, &proj.config.title, &s.title);
+    try applyString(a, &proj.config.initial_scene, &s.initial_scene);
+    try applyString(a, &proj.config.core_version, &s.core_version);
+    try applyString(a, &proj.config.engine_version, &s.engine_version);
+    try applyString(a, &proj.config.gfx_version, &s.gfx_version);
+    try applyString(a, &proj.config.assembler_version, &s.assembler_version);
     proj.config.width = @intCast(@max(s.width, 0));
     proj.config.height = @intCast(@max(s.height, 0));
     proj.config.target_fps = @intCast(@max(s.target_fps, 0));
-    if (proj.config.backend_package != null) proj.config.backend_package = .{
-        .name = try a.dupe(u8, bufStr(&s.backend_name)),
-        .repo = try a.dupe(u8, bufStr(&s.backend_repo)),
-        .version = try a.dupe(u8, bufStr(&s.backend_version)),
-    };
+    if (proj.config.backend_package) |*package| {
+        try applyString(a, &package.name, &s.backend_name);
+        try applyString(a, &package.repo, &s.backend_repo);
+        try applyString(a, &package.version, &s.backend_version);
+    }
     proj.config.ecs = s.ecs;
     proj.markDirty();
 }
 
-fn bufStr(slice: []const u8) []const u8 {
-    return std.mem.sliceTo(slice, 0);
+/// Take the text of an input, unless it was left alone: the buffer may hold
+/// only the start of a long value.
+fn applyString(a: std.mem.Allocator, value: *[]const u8, input: []const u8) !void {
+    if (buf.edited(input, value.*)) value.* = try a.dupe(u8, std.mem.sliceTo(input, 0));
 }
