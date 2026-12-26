@@ -2,11 +2,11 @@ name: Release
 
 on:
   release:
-    types: [created]
+    types: [published]
   # Without a tag: builds and packages every artifact without uploading, to
   # check the release builds without making a release. With one: builds that
-  # tag and attaches the files to its release, for a job that failed or never
-  # got a runner.
+  # tag, with the steps and the engine and core of today, and attaches the
+  # files to its release. For a job that failed or never got a runner.
   workflow_dispatch:
     inputs:
       tag:
@@ -14,9 +14,13 @@ on:
         required: false
         type: string
 
-# The repository default is read-only, and attaching files needs write.
+# The builds only read. Each platform has its own small job that attaches the
+# file, so one that gets no runner does not hold the others.
 permissions:
-  contents: write
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || (github.event_name == 'release' && github.event.release.tag_name) || '' }}
 
 jobs:
   build-linux:
@@ -35,7 +39,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: labelle-gui
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Checkout labelle-engine sibling
         uses: actions/checkout@v4
@@ -71,12 +75,11 @@ jobs:
           cp -r assets release/
           cd release && tar -czvf ../labelle-gui-linux-x86_64.tar.gz .
 
-      - name: Upload to Release
-        if: github.event_name == 'release' || inputs.tag != ''
-        uses: softprops/action-gh-release@v1
+      - uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          files: labelle-gui/labelle-gui-linux-x86_64.tar.gz
+          name: labelle-gui-linux-x86_64.tar.gz
+          path: labelle-gui/labelle-gui-linux-x86_64.tar.gz
+          if-no-files-found: error
 
   # No Intel macOS asset: the x86_64 zip never held an Intel binary (#230),
   # and cross-building for x86_64 from the arm64 runner loses the SDK's
@@ -97,7 +100,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: labelle-gui
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Checkout labelle-engine sibling
         uses: actions/checkout@v4
@@ -134,12 +137,11 @@ jobs:
           cp -r assets release/
           cd release && zip -r ../labelle-gui-macos-aarch64.zip .
 
-      - name: Upload to Release
-        if: github.event_name == 'release' || inputs.tag != ''
-        uses: softprops/action-gh-release@v1
+      - uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          files: labelle-gui/labelle-gui-macos-aarch64.zip
+          name: labelle-gui-macos-aarch64.zip
+          path: labelle-gui/labelle-gui-macos-aarch64.zip
+          if-no-files-found: error
 
   build-windows:
     runs-on: windows-latest
@@ -157,7 +159,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: labelle-gui
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Checkout labelle-engine sibling
         uses: actions/checkout@v4
@@ -189,9 +191,56 @@ jobs:
           Copy-Item -Recurse assets release/
           Compress-Archive -Path release/* -DestinationPath labelle-gui-windows-x86_64.zip
 
-      - name: Upload to Release
-        if: github.event_name == 'release' || inputs.tag != ''
-        uses: softprops/action-gh-release@v1
+      - uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          files: labelle-gui/labelle-gui-windows-x86_64.zip
+          name: labelle-gui-windows-x86_64.zip
+          path: labelle-gui/labelle-gui-windows-x86_64.zip
+          if-no-files-found: error
+
+  attach-linux:
+    needs: build-linux
+    if: github.event_name == 'release' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    name: Attach labelle-gui-linux-x86_64.tar.gz
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: labelle-gui-linux-x86_64.tar.gz
+      # Fails when the tag has no release; it never creates one.
+      - run: gh release upload "$TAG" labelle-gui-linux-x86_64.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  attach-macos-arm:
+    needs: build-macos-arm
+    if: github.event_name == 'release' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    name: Attach labelle-gui-macos-aarch64.zip
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: labelle-gui-macos-aarch64.zip
+      # Fails when the tag has no release; it never creates one.
+      - run: gh release upload "$TAG" labelle-gui-macos-aarch64.zip --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  attach-windows:
+    needs: build-windows
+    if: github.event_name == 'release' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    name: Attach labelle-gui-windows-x86_64.zip
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: labelle-gui-windows-x86_64.zip
+      # Fails when the tag has no release; it never creates one.
+      - run: gh release upload "$TAG" labelle-gui-windows-x86_64.zip --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
