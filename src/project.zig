@@ -60,7 +60,7 @@ const new_project_config: ProjectConfig = .{
     .core_version = "4.0.0",
     .engine_version = "8.0.0",
     .gfx_version = "4.0.0",
-    .assembler_version = "0.155.0",
+    .assembler_version = "0.156.0",
 };
 
 /// Fields of a new project that the gui does not model, so they go in
