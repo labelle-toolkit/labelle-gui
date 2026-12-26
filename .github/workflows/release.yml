@@ -6,7 +6,8 @@ on:
   # Without a tag: builds and packages every artifact without uploading, to
   # check the release builds without making a release. With one: builds that
   # tag, with the steps and the engine and core of today, and attaches the
-  # files to its release. For a job that failed or never got a runner.
+  # files to its release, replacing any that are there. To retry one platform
+  # of a release run, prefer "Re-run failed jobs" on that run.
   workflow_dispatch:
     inputs:
       tag:
@@ -23,7 +24,18 @@ env:
   TAG: ${{ inputs.tag || (github.event_name == 'release' && github.event.release.tag_name) || '' }}
 
 jobs:
+  # Before any build: a tag typed by hand has to have a release.
+  check-tag:
+    runs-on: ubuntu-latest
+    name: Check the release exists
+    steps:
+      - if: inputs.tag != ''
+        run: gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   build-linux:
+    needs: check-tag
     runs-on: ubuntu-latest
     name: Build Linux
 
@@ -85,7 +97,10 @@ jobs:
   # and cross-building for x86_64 from the arm64 runner loses the SDK's
   # framework paths (imgui's GLFW needs OpenGL/gl.h).
   build-macos-arm:
-    runs-on: macos-latest
+    needs: check-tag
+    # A native build needs at least the macOS it was built on, so not
+    # macos-latest (26).
+    runs-on: macos-15
     name: Build macOS (ARM)
 
     # build.zig.zon depends on `../labelle-engine`, which depends on
@@ -122,7 +137,9 @@ jobs:
           version: 0.17.1
 
       - name: Build
-        run: zig build -Doptimize=ReleaseSafe -Dtarget=aarch64-macos
+        # Native, with no -Dtarget: given one, even this same Mac, zig no longer
+        # looks in the Apple SDK, and imgui does not find OpenGL/gl.h.
+        run: zig build -Doptimize=ReleaseSafe -Dcpu=baseline
 
       - name: Check architecture
         run: |
@@ -144,6 +161,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
+    needs: check-tag
     runs-on: windows-latest
     name: Build Windows
 
